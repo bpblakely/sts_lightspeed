@@ -13,7 +13,7 @@ What this fork adds:
 
 Known gap: one recorded Silent case still differs from the game. The recorded runs are not public, so these results
 cannot be checked from this repo alone. To compare a run with your own copy of the game, use
-[sts-rl-tools](https://github.com/bpblakely/sts-rl-tools), which also has the Python layer, in-game playback and a trained example model.
+[sts-lightspeed-toolkit](https://github.com/bpblakely/sts-lightspeed-toolkit), which also has the Python layer, in-game playback and a trained example model.
 
 ## Build
 
