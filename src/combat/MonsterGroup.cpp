@@ -11,7 +11,15 @@
 using namespace sts;
 
 bool MonsterGroup::areMonstersBasicallyDead() const {
-    return monstersAlive <= 0;
+    if (monstersAlive > 0) {
+        return false;
+    }
+    for (int i = 0; i < monsterCount; ++i) {
+        if (arr[i].halfDead && arr[i].id == MonsterId::AWAKENED_ONE) {
+            return false;
+        }
+    }
+    return true;
 }
 
 int MonsterGroup::getTargetableCount() const {
@@ -73,8 +81,93 @@ int MonsterGroup::getRandomMonsterIdx(Random &rng, bool aliveOnly) const {
     }
 }
 
+void MonsterGroup::gameListInit(MonsterEncounter encounter) {
+    gameCount = 0;
+    for (int i = 0; i < monsterCount; ++i) {
+        if (arr[i].idx == -1) {
+            continue;
+        }
+        int x = i * 1000;
+        if (encounter == MonsterEncounter::AUTOMATON) {
+            x = -50;
+        } else if (encounter == MonsterEncounter::COLLECTOR) {
+            x = 60;
+        } else if (encounter == MonsterEncounter::GREMLIN_LEADER) {
+            x = gremlinLeaderSlotX(i) + gremlinOffsetX(arr[i].id);
+        } else if (encounter == MonsterEncounter::REPTOMANCER) {
+            x = reptomancerSlotX(i);
+        }
+        gameSlot[gameCount] = static_cast<std::int8_t>(i);
+        gameX[gameCount] = static_cast<std::int16_t>(x);
+        ++gameCount;
+    }
+}
+
+int MonsterGroup::gremlinLeaderSlotX(int slot) {
+    constexpr int x[4] = {-532, -366, -170, 35};
+    return x[slot];
+}
+
+int MonsterGroup::gremlinOffsetX(MonsterId id) {
+    return id == MonsterId::GREMLIN_WIZARD ? -35 : 0;
+}
+
+int MonsterGroup::reptomancerSlotX(int slot) {
+    constexpr int x[5] = {-250, -220, -20, 180, 210};
+    return x[slot];
+}
+
+int MonsterGroup::collectorTorchX(int slot) {
+    return slot == 1 ? -285 : -470;
+}
+
+int MonsterGroup::gameListX(int slot) const {
+    for (int i = 0; i < gameCount; ++i) {
+        if (gameSlot[i] == slot) {
+            return gameX[i];
+        }
+    }
+    return 0;
+}
+
+void MonsterGroup::gameListSpawn(int slot, int offsetX, bool stopAtFirst) {
+    for (int i = 0; i < gameCount; ++i) {
+        if (gameSlot[i] == slot) {
+            gameSlot[i] = -1;   // the monster that had this slot stays in the game's list, dead
+        }
+    }
+    if (gameCount == MAX_GAME_LIST) {   // full (it overflowed into the card piles before): drop the first dead entry
+        int dead = 0;
+        while (dead < gameCount && gameSlot[dead] != -1) ++dead;   // at most 5 entries are live, so one is found
+        if (dead == gameCount) {
+            return;   // cannot happen (5 slots); never write past the list
+        }
+        for (int i = dead; i + 1 < gameCount; ++i) {
+            gameSlot[i] = gameSlot[i + 1];
+            gameX[i] = gameX[i + 1];
+        }
+        --gameCount;
+    }
+    int pos = 0;
+    for (int i = 0; i < gameCount; ++i) {
+        if (offsetX > gameX[i]) {
+            ++pos;
+        } else if (stopAtFirst) {
+            break;
+        }
+    }
+    for (int i = gameCount; i > pos; --i) {
+        gameSlot[i] = gameSlot[i - 1];
+        gameX[i] = gameX[i - 1];
+    }
+    gameSlot[pos] = static_cast<std::int8_t>(slot);
+    gameX[pos] = static_cast<std::int16_t>(offsetX);
+    ++gameCount;
+}
+
 void MonsterGroup::init(BattleContext &bc, MonsterEncounter encounter) {
     createMonsters(bc, encounter);
+    gameListInit(encounter);
     for (int i = 0; i < monsterCount; ++i) {
         if (arr[i].idx != -1) {
             arr[i].rollMove(bc);
@@ -276,7 +369,7 @@ void MonsterGroup::createMonsters(BattleContext &bc, MonsterEncounter encounter)
             createMonster(bc, MonsterId::JAW_WORM);
 
             const auto strBuff = bc.ascension >= 17 ? 5 : (bc.ascension >= 2 ? 4 : 3);
-            const auto blockBuff = bc.ascension >= 17 ? 9 : (bc.ascension >= 2 ? 6 : 5);
+            const auto blockBuff = bc.ascension >= 17 ? 9 : 6;
             for (int i = 0; i < 3; ++i) {
                 auto &m = bc.monsters.arr[i];
                 m.buff<MS::STRENGTH>(strBuff);
@@ -604,7 +697,7 @@ void MonsterGroup::applyEmeraldEliteBuff(BattleContext &bc, const int buffType, 
 
         switch (buffType) {
             case 0:
-                m.buff<MS::STRENGTH>(act);
+                m.buff<MS::STRENGTH>(act + 1);
                 break;
 
             case 1: {

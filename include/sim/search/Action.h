@@ -15,7 +15,7 @@
 
 
 namespace sts {
-    class BattleContext;
+    struct BattleContext;
 }
 
 
@@ -55,6 +55,9 @@ namespace sts::search {
         [[nodiscard]] bool isValidAction(const sts::BattleContext &bc) const;
         std::ostream& printDesc(std::ostream &os, const sts::BattleContext &bc) const;
         void execute(BattleContext &bc) const;
+        // multi card select applied in the given selection order (the game resolves selectedCards in pick order);
+        // execute() uses ascending hand order, one of the orders a player can pick in
+        void executeOrdered(BattleContext &bc, const fixed_list<int,10> &order) const;
 
 
         static std::vector<Action> enumerateCardSelectActions(const BattleContext &bc);

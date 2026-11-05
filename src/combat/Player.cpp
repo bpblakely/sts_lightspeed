@@ -2,12 +2,14 @@
 // Created by gamerpuppy on 7/4/2021.
 //
 
+#include <algorithm>
 #include <cassert>
 
 #include <constants/PlayerStatusEffects.h>
 #include <combat/BattleContext.h>
 #include <combat/Actions.h>
 #include "combat/Player.h"
+#include "game/Game.h"
 
 using namespace sts;
 
@@ -46,6 +48,36 @@ bool Player::hasStatusRuntime(PlayerStatus s) const {
     }
 }
 
+static int powerPriority(PlayerStatus s) {
+    switch (s) {
+        case PS::CONFUSED: return 0;
+        case PS::DOUBLE_DAMAGE: case PS::PEN_NIB: return 6;
+        case PS::FRAIL: return 10;
+        case PS::DRAW_CARD_NEXT_TURN: return 20;
+        case PS::TOOLS_OF_THE_TRADE: case PS::ESTABLISHMENT: return 25;
+        case PS::INTANGIBLE: return 75;
+        case PS::WEAK: return 99;
+        case PS::CONSTRICTED: return 105;
+        default: return 5;
+    }
+}
+
+int Player::orderedStatuses(std::array<std::pair<PlayerStatus, int>, 96> &out) const {
+    static_assert(static_cast<int>(PlayerStatus::THE_BOMB) < 96);
+    int n = 0;
+    for (const auto &pair : statusMap) {
+        if (hasStatusRuntime(pair.first)) {
+            out[n++] = {pair.first, pair.second};
+        }
+    }
+    std::stable_sort(out.begin(), out.begin() + n, [this](const auto &x, const auto &y) {
+        const int px = powerPriority(x.first), py = powerPriority(y.first);
+        if (px != py) return px < py;
+        return statusSeq[static_cast<int>(x.first)] < statusSeq[static_cast<int>(y.first)];
+    });
+    return n;
+}
+
 int Player::getStatusRuntime(PlayerStatus s) const {
     switch (s) {
         case PS::ARTIFACT:
@@ -76,7 +108,7 @@ void Player::gainBlock(BattleContext &bc, int amount) {
         bc.addToBot(Actions::DamageRandomEnemy(getStatus<PS::JUGGERNAUT>()));
     }
 
-    // todo watcher weak power
+    watcher::onGainedBlock(bc, amount);
 }
 
 void Player::gainGold(BattleContext &bc, int amount) {
@@ -106,15 +138,40 @@ void Player::gainEnergy(int amount) {
     energy += amount;
 }
 
-void Player::increaseOrbSlots(int amount) {
-    // todo
+int Player::orbPassive(int slot) const {
+    switch (orbs[slot]) {
+        case Orb::LIGHTNING: return std::max(0, 3 + focus);
+        case Orb::FROST: return std::max(0, 2 + focus);
+        case Orb::DARK: return std::max(0, 6 + focus);
+        case Orb::FUSION: return 1;
+        default: return 0;
+    }
 }
 
-void Player::channelOrb(Orb orb) {
-    // todo
+int Player::orbEvoke(int slot) const {
+    switch (orbs[slot]) {
+        case Orb::LIGHTNING: return std::max(0, 8 + focus);
+        case Orb::FROST: return std::max(0, 5 + focus);
+        case Orb::DARK: return orbDarkEvoke[slot];
+        case Orb::FUSION: return 2;
+        default: return 0;
+    }
+}
+
+int Player::filledOrbCount() const {
+    int n = 0;
+    for (int i = 0; i < orbSlots; ++i) {
+        n += orbs[i] != Orb::EMPTY;
+    }
+    return n;
 }
 
 bool Player::hasEmptyOrb() const {
+    for (int i = 0; i < orbSlots; ++i) {
+        if (orbs[i] == Orb::EMPTY) {
+            return true;
+        }
+    }
     return false;
 }
 
@@ -159,15 +216,16 @@ void Player::heal(int amount) {
     }
 
     if (hasRelic<RelicId::MAGIC_FLOWER>()) {
-        amount = amount * 3 / 2;
+        amount = (amount * 3 + 1) / 2;
     }
-
-    bool wasBloodied = curHp <= maxHp/2;
 
     curHp = std::min(static_cast<int>(maxHp), curHp + amount);
 
-    if (wasBloodied && curHp > maxHp/2 && hasRelic<RelicId::RED_SKULL>()) {
-        debuff<PS::STRENGTH>(3);
+    if (bloodied && curHp > maxHp/2) {
+        bloodied = false;
+        if (hasRelic<RelicId::RED_SKULL>()) {
+            debuff<PS::STRENGTH>(-3);
+        }
     }
 }
 
@@ -236,6 +294,12 @@ void Player::attacked(BattleContext &bc, int enemyIdx, int calculatedDamage) {
         damage = 1;
     }
 
+    if (damage > 0 && hasStatus<PS::STATIC_DISCHARGE>()) {
+        for (int i = 0; i < getStatus<PS::STATIC_DISCHARGE>(); ++i) {
+            bc.addToTop(Actions::ChannelOrb(Orb::LIGHTNING));
+        }
+    }
+
     if (damage > 0 && hasRelic<RelicId::TUNGSTEN_ROD>()) {
         damage -= 1;
     }
@@ -263,6 +327,11 @@ void Player::loseHp(BattleContext &bc, int amount, bool selfDamage) {
         amount = 1;
     }
 
+    if (amount > 0 && hasStatus<PS::BUFFER>()) {
+        decrementStatus<PS::BUFFER>();
+        return;
+    }
+
     if (amount > 0 && hasRelic<RelicId::TUNGSTEN_ROD>()) {
         amount -= 1;
         if (amount == 0) {
@@ -275,8 +344,6 @@ void Player::loseHp(BattleContext &bc, int amount, bool selfDamage) {
 
 void Player::hpWasLost(BattleContext &bc, int amount, bool selfDamage) {
     assert(amount > 0);
-
-    bool wasBloodied = curHp <= maxHp/2;
 
     curHp = std::max(0, curHp-amount);
 
@@ -296,8 +363,8 @@ void Player::hpWasLost(BattleContext &bc, int amount, bool selfDamage) {
         bc.addToTop( Actions::DrawCards(3) );
     }
 
-    if (hasRelic<RelicId::EMOTION_CHIP>()) {
-        // todo
+    if (hasRelic<RelicId::EMOTION_CHIP>() && amount > 0) {
+        emotionChipPulse = true;
     }
 
     if (hasRelic<RelicId::SELF_FORMING_CLAY>()) {
@@ -308,8 +375,11 @@ void Player::hpWasLost(BattleContext &bc, int amount, bool selfDamage) {
         bc.addToTop( Actions::DrawCards(1) );
     }
 
-    if (hasRelic<RelicId::RED_SKULL>() && !wasBloodied && curHp <= maxHp/2) {
-        buff<PS::STRENGTH>(3);
+    if (!bloodied && curHp <= maxHp/2) {
+        bloodied = true;
+        if (hasRelic<RelicId::RED_SKULL>()) {
+            buff<PS::STRENGTH>(3);
+        }
     }
 
     bc.cards.onTookDamage();
@@ -343,6 +413,7 @@ void Player::wouldDie(BattleContext &bc) {
         }
     }
 
+    block = 0;
     bc.outcome = Outcome::PLAYER_LOSS;
 }
 
@@ -354,7 +425,10 @@ void Player::applyEndOfTurnPowers(BattleContext &bc) {
     bomb2 = bomb3;
     bomb3 = 0;
 
-    for (auto pair : statusMap) {
+    std::array<std::pair<PlayerStatus, int>, 96> ordered;
+    const int nOrdered = orderedStatuses(ordered);
+    for (int oi = 0; oi < nOrdered; ++oi) {
+        const auto pair = ordered[oi];
         if (!hasStatusRuntime(pair.first)) {
             continue;
         }
@@ -371,10 +445,6 @@ void Player::applyEndOfTurnPowers(BattleContext &bc) {
                 }
                 break;
 
-            case PS::CONSTRICTED:
-                bc.addToBot(Actions::DamagePlayer(pair.second));
-                break;
-
             case PS::DOUBLE_TAP:
                 bc.addToBot(Actions::RemoveStatus<PS::DOUBLE_TAP>());
                 break;
@@ -384,11 +454,11 @@ void Player::applyEndOfTurnPowers(BattleContext &bc) {
                 break;
 
             case PS::EQUILIBRIUM:
-                // todo if card is ethereal set to retain
-                break;
-
-            case PS::ESTABLISHMENT:
-                // todo addToBot establishmentPowerAction
+                for (int i = 0; i < bc.cards.cardsInHand; ++i) {
+                    if (!bc.cards.hand[i].isEthereal()) {
+                        bc.cards.hand[i].retain = true;
+                    }
+                }
                 break;
 
             case PS::LOSE_DEXTERITY:
@@ -417,25 +487,43 @@ void Player::applyEndOfTurnPowers(BattleContext &bc) {
                 bc.addToBot(Actions::RemoveStatus<PS::REBOUND>());
                 break;
 
+            case PS::AMPLIFY:
+                bc.addToBot(Actions::RemoveStatus<PS::AMPLIFY>());
+                break;
+
             case PS::REGEN:
                 bc.addToTop(Actions::HealPlayer(pair.second));
                 bc.addToTop(Actions::DecrementStatus<PS::REGEN>());
                 break;
 
-                //case RetainCardPower -> if not has relic runic pyramid and not has power equilibrium, addToBot retain cards action
 
             case PS::RITUAL:
                 bc.addToBot(Actions::BuffPlayer<PS::STRENGTH>(pair.second));
                 break;
                 // case TheBomb
 
-            case PS::WRAITH_FORM: // todo does this debuff or just decrement?
-                bc.addToBot(Actions::DecrementStatus<PS::DEXTERITY>(pair.second));
+            case PS::WRAITH_FORM:
+                bc.addToBot(Actions::DebuffPlayer<PS::DEXTERITY>(-pair.second, false));
                 break;
 
             default:
                 break;
         }
+    }
+
+    if (retainCardsAmount > 0 && bc.cards.cardsInHand > 0 && !hasRelic<R::RUNIC_PYRAMID>() &&
+        !hasStatus<PS::EQUILIBRIUM>()) {
+        bc.addToBot(Actions::RetainCardsAction(retainCardsAmount));
+    }
+
+    watcher::atEndOfTurnPowers(bc);
+
+    if (hasStatus<PS::ESTABLISHMENT>()) {
+        watcher::establishment(bc, getStatus<PS::ESTABLISHMENT>());
+    }
+
+    if (hasStatus<PS::CONSTRICTED>()) {
+        bc.addToBot(Actions::DamagePlayer(getStatus<PS::CONSTRICTED>()));
     }
 }
 
@@ -483,12 +571,14 @@ void Player::applyAtEndOfRoundPowers() {
     }
 
     if (hasStatus<PS::WAVE_OF_THE_HAND>()) {
-        decrementStatus<PS::WAVE_OF_THE_HAND>();
+        removeStatus<PS::WAVE_OF_THE_HAND>();
     }
 }
 
 void Player::applyStartOfTurnRelics(BattleContext &bc) {
     //****** Player relics atTurnStart ******
+    hoveringKiteTriggered = false;
+
     if (hasRelic<R::ART_OF_WAR>()) {
         if (attacksPlayedThisTurn == 0) {
             bc.addToBot(Actions::GainEnergy(1));
@@ -511,12 +601,12 @@ void Player::applyStartOfTurnRelics(BattleContext &bc) {
     }
 
     if (hasRelic<R::DAMARU>()) {
-        bc.addToBot( Actions::BuffPlayer<PS::MANTRA>(1) );
-        // todo handle mantra change stance
+        watcher::addMantra(bc, 1);
     }
 
-    if (hasRelic<R::EMOTION_CHIP>()) {
-        // todo if lost hp last turn addToBot(new ImpulseAction())
+    if (hasRelic<R::EMOTION_CHIP>() && emotionChipPulse) {
+        emotionChipPulse = false;
+        bc.addToBot( Actions::ImpulseAction() );
     }
 
     if (hasRelic<R::HAPPY_FLOWER>()) {
@@ -541,10 +631,8 @@ void Player::applyStartOfTurnRelics(BattleContext &bc) {
 
     if (hasRelic<R::INSERTER>()) {
         if (++inserterCounter == 2) {
-            inserterCounter = 0; // todo
-            bc.addToBot( {[=](BattleContext &bc) {
-                bc.player.increaseOrbSlots(1);
-            }});
+            inserterCounter = 0;
+            bc.addToBot( Actions::IncreaseOrbSlots(1) );
         }
     }
 
@@ -564,22 +652,30 @@ void Player::applyStartOfTurnRelics(BattleContext &bc) {
 
 void Player::applyStartOfTurnPowers(BattleContext &bc) {
     // ****** Player powers atStartOfTurn ******
-    for (auto pair : statusMap) {
+    std::array<std::pair<PlayerStatus, int>, 96> ordered;
+    const int nOrdered = orderedStatuses(ordered);
+    for (int oi = 0; oi < nOrdered; ++oi) {
+        const auto pair = ordered[oi];
         if (!hasStatusRuntime(pair.first)) {
             continue;
         }
 
         switch (pair.first) {
             case PS::BATTLE_HYMN:
-                bc.addToBot(Actions::MakeTempCardInHand(CardId::SMITE, hasStatus<PS::MASTER_REALITY>(), pair.second) );
+                if (!bc.monsters.areMonstersBasicallyDead()) {
+                    bc.addToBot(Actions::MakeTempCardInHand(CardId::SMITE, false, pair.second) );
+                }
                 break;
 
             case PS::BIAS:
-                bc.addToBot( Actions::DecrementStatus<PS::FOCUS>(pair.second) );
+                bc.addToBot( Actions::DebuffPlayer<PS::FOCUS>(-pair.second, false) );
                 break;
 
             case PS::CREATIVE_AI:
-//                bc.addToBot( Actions::SetState(InputState::CREATE_RANDOM_CARD_IN_HAND_POWER, pair.second) ); // todo
+                for (int i = 0; i < pair.second; ++i) {
+                    bc.addToBot( Actions::MakeTempCardInHand(
+                            CardInstance(getTrulyRandomCardInCombat(bc.cardRandomRng, cc, CardType::POWER))) );
+                }
                 break;
 
             case PS::ECHO_FORM:
@@ -588,43 +684,61 @@ void Player::applyStartOfTurnPowers(BattleContext &bc) {
 
             case PS::BLASPHEMER:
                 removeStatus<PS::BLASPHEMER>();
-                bc.addToBot( Actions::PlayerLoseHp(9999) );
+                bc.addToBot( Actions::PlayerLoseHp(99999) );
                 break;
 
-            case PS::FASTING:
-                //  add energy dont need? just change energy per turn instead
+            case PS::FASTING: {
+                const int n = pair.second;
+                bc.addToBot({[=] (BattleContext &bc) { bc.player.energy = std::max(0, bc.player.energy - n); }});
                 break;
+            }
 
             case PS::FORESIGHT:
-                if (bc.cards.drawPile.empty()) {
-                    bc.addToTop( Actions::SetState(InputState::SHUFFLE_DISCARD_TO_DRAW) );
-                }
-//                bc.addToBot( Actions::SetState(InputState::SCRY, pair.second) ); // tood
+                watcher::foresight(bc, pair.second);
                 break;
 
             case PS::FLAME_BARRIER:
                 removeStatus<PS::FLAME_BARRIER>();
                 break;
 
-            case PS::HELLO_WORLD: // todo
-                removeStatus<PS::HELLO_WORLD>();
+            case PS::HELLO_WORLD:
+                if (!bc.monsters.areMonstersBasicallyDead()) {
+                    for (int i = 0; i < pair.second; ++i) {
+                        bc.addToBot( Actions::MakeTempCardInHand(
+                                CardInstance(getRandomClassCardOfRarity(bc.cardRandomRng, cc, CardRarity::COMMON))) );
+                    }
+                }
                 break;
 
             case PS::INFINITE_BLADES:
-                bc.addToBot(Actions::MakeTempCardInHand(CardId::SHIV, hasStatus<PS::MASTER_REALITY>(), pair.second) );
+                if (!bc.monsters.areMonstersBasicallyDead()) {
+                    bc.addToBot(Actions::MakeTempCardInHand(CardId::SHIV, hasStatus<PS::MASTER_REALITY>(), pair.second) );
+                }
                 break;
 
             case PS::LOOP:
-                // todo do amount times : call orb[0].onStartOfTurn, orb[0].onEndOfTurn
+                if (orbSlots > 0) {
+                    for (int i = 0; i < pair.second; ++i) {
+                        bc.orbOnStartOfTurn(0);
+                        bc.orbOnEndOfTurn(0);
+                    }
+                }
                 break;
 
             case PS::MAGNETISM:
-//                bc.addToBot( Actions::SetState(InputState::CREATE_RANDOM_CARD_IN_HAND_COLORLESS, pair.second) );
+                if (!bc.monsters.areMonstersBasicallyDead()) {
+                    for (int i = 0; i < pair.second; ++i) {
+                        bc.addToBot(Actions::MakeTempCardInHand(sts::getTrulyRandomColorlessCardInCombat(bc.cardRandomRng),
+                                                                hasStatus<PS::MASTER_REALITY>()));
+                    }
+                }
                 break;
 
             case PS::MAYHEM:
                 for (int i = 0; i < pair.second; i++) {
-                    bc.addToBot( Actions::PlayTopCard(bc.monsters.getRandomMonsterIdx(bc.cardRandomRng), false) ); // todo fix target
+                    bc.addToBot({[] (BattleContext &b) {
+                        b.addToBot( Actions::PlayTopCard(b.monsters.getRandomMonsterIdxGameOrder(b.cardRandomRng), false) );
+                    }});
                 }
                 break;
 
@@ -633,15 +747,14 @@ void Player::applyStartOfTurnPowers(BattleContext &bc) {
                 removeStatus<PS::NEXT_TURN_BLOCK>();
                 break;
 
-                // todo  case NightMarePower: this.bc.addToBot(new MakeTempCardInHandAction(this.card, this.amount)); bc.addToBot remove power
 
             case PS::PANACHE:
                 panacheCounter = 5;
                 break;
 
             case PS::PHANTASMAL:
-                decrementStatus<PS::PHANTASMAL>();
                 bc.addToBot( Actions::BuffPlayer<PS::DOUBLE_DAMAGE>() );
+                bc.addToBot( Actions::DecrementStatus<PS::PHANTASMAL>(1) );
                 break;
 
                 // time maze not used in standard modes
@@ -656,6 +769,11 @@ void Player::applyStartOfTurnPowers(BattleContext &bc) {
         }
 
     }
+
+    for (const auto &n : bc.nightmares) {
+        bc.addToBot( Actions::MakeTempCardInHand(n.first, n.second) );
+    }
+    bc.nightmares.clear();
 }
 
 void Player::applyStartOfTurnPostDrawRelics(BattleContext &bc) {
@@ -673,42 +791,51 @@ void Player::applyStartOfTurnPostDrawRelics(BattleContext &bc) {
 
 void Player::applyStartOfTurnPostDrawPowers(BattleContext &bc) {
     // ****** Player Powers AtStartOfTurnPostDraw ******
-    for (auto pair :statusMap) {
+    std::array<std::pair<PlayerStatus, int>, 96> ordered;
+    const int nOrdered = orderedStatuses(ordered);
+    for (int oi = 0; oi < nOrdered; ++oi) {
+        const auto pair = ordered[oi];
         if (!hasStatusRuntime(pair.first)) {
             continue;
         }
 
         switch (pair.first) {
             case PS::BRUTALITY:
-                bc.addToBot( Actions::PlayerLoseHp(pair.second) );
                 bc.addToBot( Actions::DrawCards(pair.second) );
+                bc.addToBot( Actions::PlayerLoseHp(pair.second, true) );
                 break;
 
             case PS::DEMON_FORM:
                 bc.addToBot( Actions::BuffPlayer<PS::STRENGTH>(pair.second) );
                 break;
 
-            case PS::DEVOTION: // the implementation of this is really weird in the game code
-                bc.addToBot( Actions::BuffPlayer<PS::MANTRA>(pair.second) ); // todo make buffing mantra switch stance
-                break;
-
-            case PS::DRAW_CARD_NEXT_TURN:
-                bc.addToBot( Actions::DrawCards(pair.second) );
-                removeStatus<PS::DRAW_CARD_NEXT_TURN>();
+            case PS::DEVOTION:
+                if (!hasStatus<PS::MANTRA>() && pair.second >= 10) {
+                    bc.addToBot( Actions::ChangeStance(Stance::DIVINITY) );
+                } else {
+                    watcher::addMantra(bc, pair.second);
+                }
                 break;
 
             case PS::NOXIOUS_FUMES:
-                bc.addToBot( Actions::DebuffAllEnemy<MS::POISON>(pair.second) );
-                break;
-
-            case PS::TOOLS_OF_THE_TRADE:
-                bc.addToBot( Actions::DrawCards(pair.second) );
-//                bc.addToBot( Actions::SetState(InputState::CHOOSE_DISCARD_CARDS, pair.second) );
+                if (!bc.monsters.areMonstersBasicallyDead()) {
+                    bc.addToBot( Actions::DebuffAllEnemy<MS::POISON>(pair.second, false) );
+                }
                 break;
 
             default:
                 break;
         }
+    }
+
+    if (hasStatus<PS::DRAW_CARD_NEXT_TURN>()) {
+        bc.addToBot( Actions::DrawCards(getStatus<PS::DRAW_CARD_NEXT_TURN>()) );
+        removeStatus<PS::DRAW_CARD_NEXT_TURN>();
+    }
+    if (hasStatus<PS::TOOLS_OF_THE_TRADE>()) {
+        const int n = getStatus<PS::TOOLS_OF_THE_TRADE>();
+        bc.addToBot( Actions::DrawCards(n) );
+        bc.addToBot( Actions::DiscardAction(n, false) );
     }
 }
 
@@ -721,8 +848,8 @@ void Player::rechargeEnergy(BattleContext &bc) {
 
     // ****** Player powers onEnergyRecharge ******
     if (hasStatus<PS::COLLECT>()) {
-        decrementStatus<PS::COLLECT>();
-        bc.addToBot(Actions::MakeTempCardInHand(CardId::MIRACLE) );
+        bc.addToBot(Actions::MakeTempCardInHand(CardId::MIRACLE, true));
+        bc.addToBot(Actions::DecrementStatus<PS::COLLECT>(1));
     }
 
     if (hasStatus<PS::DEVA>()) {

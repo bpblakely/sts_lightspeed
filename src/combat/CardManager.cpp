@@ -75,7 +75,7 @@ void CardManager::createDeckCardInstanceInDrawPile(const Card &card, int deckIdx
 #ifdef sts_asserts
     if (card.getId() == CardId::INVALID) {
         std::cerr << *g_debug_bc << '\n';
-        search::g_debug_scum_search->printSearchStack(std::cerr, true);
+        if (search::g_debug_scum_search) search::g_debug_scum_search->printSearchStack(std::cerr, true);
         std::cerr << "attempted to create invalid deck instance in draw pile" << std::endl;
         assert(false);
     }
@@ -88,7 +88,7 @@ void CardManager::createTempCardInDrawPile(int idx, CardInstance c) {
 #ifdef sts_asserts
     if (c.getId() == CardId::INVALID) {
         std::cerr << *g_debug_bc << '\n';
-        search::g_debug_scum_search->printSearchStack(std::cerr, true);
+        if (search::g_debug_scum_search) search::g_debug_scum_search->printSearchStack(std::cerr, true);
         std::cerr << "attempted to create invalid card in draw pile" << std::endl;
         assert(false);
     }
@@ -105,7 +105,7 @@ void CardManager::createTempCardInDiscard(CardInstance c) {
 #ifdef sts_asserts
     if (c.getId() == CardId::INVALID) {
         std::cerr << *g_debug_bc << '\n';
-        search::g_debug_scum_search->printSearchStack(std::cerr, true);
+        if (search::g_debug_scum_search) search::g_debug_scum_search->printSearchStack(std::cerr, true);
         std::cerr << "attempted to create invalid card in discard" << std::endl;
         assert(false);
     }
@@ -120,7 +120,7 @@ void CardManager::createTempCardInHand(CardInstance c) {
 #ifdef sts_asserts
     if (c.getId() == CardId::INVALID) {
         std::cerr << *g_debug_bc << '\n';
-        search::g_debug_scum_search->printSearchStack(std::cerr, true);
+        if (search::g_debug_scum_search) search::g_debug_scum_search->printSearchStack(std::cerr, true);
         std::cerr << "attempted to create invalid card in hand" << std::endl;
         assert(false);
     }
@@ -182,6 +182,7 @@ void CardManager::moveToHand(const CardInstance &c) {
 void CardManager::moveToExhaustPile(const CardInstance &c) {
     notifyRemoveFromCombat(c);
     exhaustPile.push_back(c);
+    exhaustPile.back().costForTurn = exhaustPile.back().cost;
 }
 
 
@@ -189,8 +190,8 @@ void CardManager::insertToDrawPile(int drawPileIdx, const CardInstance &c) {
 #ifdef sts_asserts
     if (c.getId() == CardId::INVALID) {
         std::cerr << *g_debug_bc << '\n';
-        search::g_debug_scum_search->printSearchStack(std::cerr, true);
-        search::g_debug_scum_search->printSearchStack(std::cerr);
+        if (search::g_debug_scum_search) search::g_debug_scum_search->printSearchStack(std::cerr, true);
+        if (search::g_debug_scum_search) search::g_debug_scum_search->printSearchStack(std::cerr);
         std::cerr << "attempted to insert invalid card to draw pile" << std::endl;
         assert(false);
     }
@@ -203,7 +204,7 @@ void CardManager::moveToDrawPileTop(const CardInstance &c) {
 #ifdef sts_asserts
     if (c.getId() == CardId::INVALID) {
         std::cerr << *g_debug_bc << '\n';
-        search::g_debug_scum_search->printSearchStack(std::cerr, true);
+        if (search::g_debug_scum_search) search::g_debug_scum_search->printSearchStack(std::cerr, true);
         std::cerr << "attempted to move invalid card to draw pile" << std::endl;
         assert(false);
     }
@@ -226,7 +227,7 @@ void CardManager::moveToDiscardPile(const CardInstance &c) {
 #ifdef sts_asserts
     if (c.getId() == CardId::INVALID) {
         std::cerr << *g_debug_bc << '\n';
-        search::g_debug_scum_search->printSearchStack(std::cerr, true);
+        if (search::g_debug_scum_search) search::g_debug_scum_search->printSearchStack(std::cerr, true);
         std::cerr << "attempted to move invalid card to discard pile" << std::endl;
         assert(false);
     }
@@ -271,7 +272,7 @@ void CardManager::notifyAddToHand(const CardInstance &c) {
 #ifdef sts_asserts
     if (c.getId() == CardId::INVALID) {
         std::cerr << *g_debug_bc << '\n';
-        search::g_debug_scum_search->printSearchStack(std::cerr, true);
+        if (search::g_debug_scum_search) search::g_debug_scum_search->printSearchStack(std::cerr, true);
         std::cerr << "attempted to notify of invalid card in hand" << std::endl;
         assert(false);
     }
@@ -319,7 +320,7 @@ void CardManager::notifyAddToDrawPile(const CardInstance &c) {
 #ifdef sts_asserts
     if (c.getId() == CardId::INVALID) {
         std::cerr << *g_debug_bc << '\n';
-        search::g_debug_scum_search->printSearchStack(std::cerr, true);
+        if (search::g_debug_scum_search) search::g_debug_scum_search->printSearchStack(std::cerr, true);
         std::cerr << "attempted to notify of invalid card in draw pile" << std::endl;
         assert(false);
     }
@@ -340,7 +341,7 @@ void CardManager::notifyAddToDiscardPile(const CardInstance &c) {
 #ifdef sts_asserts
     if (c.getId() == CardId::INVALID) {
         std::cerr << *g_debug_bc << '\n';
-        search::g_debug_scum_search->printSearchStack(std::cerr, true);
+        if (search::g_debug_scum_search) search::g_debug_scum_search->printSearchStack(std::cerr, true);
         std::cerr << "attempted to notify of invalid card in discard pile" << std::endl;
         assert(false);
     }
@@ -400,6 +401,14 @@ void CardManager::draw(BattleContext &bc, int amount) {
     for (int i = 0; i < amount; i++) {
         auto c = popFromDrawPile();
 
+        if (c.id == CardId::EVISCERATE) {
+            c.setCostForTurn(c.cost - bc.player.cardsDiscardedThisTurn);
+        } else if (c.id == CardId::ENDLESS_AGONY) {
+            bc.addToTop( Actions::MakeTempCardInHand(c, 1) );   // makeStatEquivalentCopy
+        } else if (c.id == CardId::DEUS_EX_MACHINA) {
+            watcher::onCardDrawn(bc, c);
+        }
+
         if (bc.player.hasStatus<PS::CONFUSED>()) {
             if (c.cost >= 0) {  // todo status and curses affected by this?
                 const auto newCost = static_cast<std::int8_t>(bc.cardRandomRng.random(3));
@@ -417,15 +426,14 @@ void CardManager::draw(BattleContext &bc, int amount) {
             }
 
         } else if (c.getType() == CardType::STATUS) {
+            if (c.getId() == CardId::VOID) {
+                bc.addToBot({[](BattleContext &b) { b.player.energy = std::max(0, b.player.energy - 1); }});
+            }
             if (evolve) {
                 bc.addToBot( Actions::DrawCards(evolve) );
             }
             if (fireBreathing) {
                 bc.addToBot( Actions::DamageAllEnemy(fireBreathing) );
-            }
-            if (c.getId() == CardId::VOID) {
-                // game adds action to bottom of the queue but I think it is ok to do directly
-                bc.player.energy = std::max(0, bc.player.energy-1);
             }
 
         } else if (c.getType() == CardType::CURSE) {

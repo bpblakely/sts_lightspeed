@@ -77,8 +77,8 @@ namespace sts {
         SelectScreenCard(const Card &card, int deckIdx);
     };
 
-    struct ScreenStateInfo {
-        MonsterEncounter encounter;
+    struct ScreenStateInfo {   // all fields initialized: no stack / heap garbage in a fresh GameContext
+        MonsterEncounter encounter{};
 
         // CardSelectScreen
         RngReference transformRng = CARD_RNG;
@@ -90,68 +90,71 @@ namespace sts {
         // Events
         int eventData = 0;
 
-        int hpAmount0;
-        int hpAmount1;
-        int hpAmount2;
+        int hpAmount0 = 0;
+        int hpAmount1 = 0;
+        int hpAmount2 = 0;
 
         // Dead Adventurer
-        int phase;
-        std::array<int,3> rewards;
+        int phase = 0;
+        std::array<int,3> rewards{};
 
         // Designer In-Spire
-        bool upgradeOne;
-        bool cleanUpIsRemoveCard;
+        bool upgradeOne = false;
+        bool cleanUpIsRemoveCard = false;
 
         // Treasure Room
         bool haveGold = false;
-        ChestSize chestSize;
-        RelicTier tier;
+        ChestSize chestSize{};
+        RelicTier tier{};
 
         // World of Goop
-        int goldLoss;
+        int goldLoss = 0;
 
         // We Meet Again Event
-        int potionIdx;
-        int gold;
-        int cardIdx;
+        int potionIdx = 0;
+        int gold = 0;
+        int cardIdx = 0;
 
         // N'loth
-        int relicIdx0;
-        int relicIdx1;
+        int relicIdx0 = 0;
+        int relicIdx1 = 0;
 
         // Falling
-        int skillCardDeckIdx;
-        int powerCardDeckIdx;
-        int attackCardDeckIdx;
+        int skillCardDeckIdx = 0;
+        int powerCardDeckIdx = 0;
+        int attackCardDeckIdx = 0;
 
         // Boss Room
-        RelicId bossRelics[3];
+        RelicId bossRelics[3]{};
+        bool bossRelicTaken = false;
 
         NeowOptions neowRewards;
         Rewards rewardsContainer;
 
         // from combats
         int stolenGold = 0;
+        bool allMonstersEscaped = false;
+        bool smoked = false;               // the player escaped with a Smoke Bomb
 
         // Shop Room
         Shop shop;
     };
 
 
-    class GameContext;
+    struct GameContext;
     typedef std::function<void(GameContext&)> GameContextAction;
 
-    class BattleContext;
-    class SaveFile;
+    struct BattleContext;
+    struct SaveFile;
 
     struct GameContext {
+        bool finalActAvailable = true;
         static constexpr float SHRINE_CHANCE = 0.25F;
 
         sts::Card noteForYourselfCard = Card(CardId::IRON_WAVE);
 
-        static constexpr bool disableColosseum = true;
-        static constexpr bool disableMatchAndKeep = true;
-        static constexpr bool disablePrismaticShard = true;
+        static constexpr bool disableColosseum = false;
+        static constexpr bool disableMatchAndKeep = false;
         bool skipBattles = false;
 
         // ********* hidden from player *********
@@ -171,6 +174,13 @@ namespace sts {
         Random relicRng;
         Random shuffleRng;
         Random treasureRng;
+        java::Random collectionsRng;
+        static constexpr int GAME_TIPS = 33;
+        bool modelGameTips = true;
+        int hpBeforeActHeal = 0;   // curHp before transitionToAct's heal (diagnostic: the game heals act 4 on the Spire Heart's last page)
+        int tipsLeft = GAME_TIPS;
+        int tipDraws = 0;
+        void drawGameTip();
 
         // todo change these to fixed lists
         std::vector<Event> eventList;
@@ -198,6 +208,7 @@ namespace sts {
         ScreenStateInfo info;
 
         Room lastRoom = Room::INVALID;
+        bool teaSetCharged = false;
         Event curEvent = Event::INVALID;
         Room curRoom = Room::INVALID;
         MonsterEncounter boss = MonsterEncounter::INVALID;
@@ -246,6 +257,8 @@ namespace sts {
         [[nodiscard]] const MapNode& getCurMapNode() const;
         [[nodiscard]] int fractionMaxHp(float percent, HpType type=HpType::FLOOR) const;
         [[nodiscard]] bool hasRelic(RelicId r) const;
+        [[nodiscard]] bool wingBootsCanFlyTo(int x) const;
+        [[nodiscard]] bool isNormalMapEdge(int x) const;
         [[nodiscard]] bool hasKey(Key key) const;
 
         [[nodiscard]] bool hasLessThanTwoCampfireRelics() const;
@@ -305,8 +318,10 @@ namespace sts {
         CardReward createCardReward(Room room);
         CardReward createColorlessCardReward();
 
-        Rewards createCombatReward();
-        Rewards createEliteCombatReward();
+        void setFinalActAvailable(bool available);
+        [[nodiscard]] int goldRewardWithBonus(int gold) const;
+        Rewards createCombatReward(bool cardReward=true);
+        Rewards createEliteCombatReward(bool cardReward=true);
         Rewards createBossCombatReward();
 
         Event getShrine(Random &eventRngCopy);
@@ -331,7 +346,7 @@ namespace sts {
 
         void openTreasureRoomChest();
         void selectScreenTransform();
-        void openCombatRewardScreen(Rewards reward);
+        void openCombatRewardScreen(Rewards reward, bool drawsTip=true);
         void openCardSelectScreen(CardSelectScreenType type, int selectCount, bool initSelectCards=true);
 
         // interface methods

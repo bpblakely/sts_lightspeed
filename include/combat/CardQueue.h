@@ -23,6 +23,7 @@ namespace sts {
         bool ignoreEnergyTotal = false;
         int energyOnUse = 0;
         bool freeToPlay = false;
+        bool cardFreeToPlayOnce = false;
         bool randomTarget = false;
         bool autoplay = false;
         int regretCardCount = 0; // maybe use to indicate triggerOnUse too?

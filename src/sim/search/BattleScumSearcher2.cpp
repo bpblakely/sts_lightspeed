@@ -348,8 +348,19 @@ void search::BattleScumSearcher2::enumerateCardSelectActions(search::BattleScumS
             break;
 
         case CardSelectTask::FORETHOUGHT:
+        case CardSelectTask::NIGHTMARE:
+        case CardSelectTask::SETUP:
         case CardSelectTask::WARCRY:
             setupCardOptionsHelper(node, bc.cards.hand.begin(), bc.cards.hand.begin() + bc.cards.cardsInHand);
+            break;
+
+        case CardSelectTask::DISCARD:   // just discard the leftmost pickCount cards
+            node.edges.push_back({search::Action(search::ActionType::MULTI_CARD_SELECT, (1 << bc.cardSelectInfo.pickCount) - 1)});
+            break;
+
+        case CardSelectTask::FORETHOUGHT_MANY:   // move nothing
+        case CardSelectTask::RETAIN:    // retain nothing
+            node.edges.push_back({search::Action(search::ActionType::MULTI_CARD_SELECT, 0)});
             break;
 
         case CardSelectTask::HEADBUTT:

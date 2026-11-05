@@ -14,8 +14,8 @@
 
 namespace sts {
 
-    class BattleContext;
-    class Card;
+    struct BattleContext;
+    struct Card;
 
     struct CardInstance  {
         // bytes
@@ -70,7 +70,7 @@ namespace sts {
         std::ostream& printSimpleDesc(std::ostream &o) const;
 
         void triggerOnExhaust(BattleContext &bc);
-        void triggerOnManualDiscard(BattleContext &bc);
+        void triggerOnManualDiscard(BattleContext &bc) const;
         void triggerWhenDrawn(BattleContext &bc, int myHandIdx);
 
 

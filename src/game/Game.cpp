@@ -30,7 +30,7 @@ void RelicContainer::replaceRelic(RelicId o, RelicId r) {
     setHasRelic(o, false);
     setHasRelic(r, true);
     for (auto & relic : relics) {
-        if (relic.id == r) {
+        if (relic.id == o) {
             relic.id = r;
             break;
         }
@@ -198,12 +198,14 @@ CardId sts::getTrulyRandomCard(Random &cardRandomRng, CharacterClass cc) {
 }
 
 CardId sts::returnTrulyRandomColorlessCardFromAvailable(Random &rng, CardId exclude) {
-    int idx = rng.random(srcColorlessCardPoolSize-2);
-    if (srcColorlessCardPool[idx] == exclude) {
-        return srcColorlessCardPool[idx + 1];
-    } else {
-        return srcColorlessCardPool[idx];
+    std::array<CardId, srcColorlessCardPoolSize> list{};
+    int n = 0;
+    for (auto c : srcColorlessCardPool) {
+        if (c != exclude) {
+            list[n++] = c;
+        }
     }
+    return list[rng.random(n - 1)];
 }
 
 CardId sts::getTrulyRandomColorlessCardInCombat(Random &cardRandomRng) {

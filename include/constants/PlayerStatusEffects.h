@@ -129,10 +129,10 @@ enum class Stance : uint8_t {
     DIVINITY,
 };
 
-static constexpr const char* const stanceStrings[] {
+static constexpr const char* const stanceStrings[] {   // in Stance order (the vendor table had CALM / WRATH swapped)
         "NEUTRAL",
-        "WRATH",
         "CALM",
+        "WRATH",
         "DIVINITY",
 };
 

@@ -87,6 +87,10 @@ bool isValidPotionAction(const BattleContext &bc, const search::Action &a) {
             return false;
         }
 
+        if (p == sts::Potion::SMOKE_BOMB && (isBossEncounter(bc.encounter) || bc.encounter == MonsterEncounter::SHIELD_AND_SPEAR)) {
+            return false;
+        }
+
         if (!potionRequiresTarget(p)) {
             return true;
         }
@@ -132,14 +136,25 @@ bool isValidSingleCardSelectAction(const BattleContext &bc, const search::Action
         case CardSelectTask::CODEX:
             return a.getSelectIdx() >= 0 && a.getSelectIdx() < 4;
 
-        case CardSelectTask::DISCOVERY:
-            return a.getSelectIdx() >= 0 && a.getSelectIdx() < 3;
+        case CardSelectTask::DISCOVERY:   // idx 3 = skip (potions only)
+            return a.getSelectIdx() >= 0 && a.getSelectIdx() < (bc.cardSelectInfo.discovery_CanSkip() ? 4 : 3);
 
         case CardSelectTask::HOLOGRAM:
         case CardSelectTask::LIQUID_MEMORIES_POTION:
         case CardSelectTask::HEADBUTT:
-        case CardSelectTask::MEDITATE:
             return a.getSelectIdx() >= 0 && a.getSelectIdx() < bc.cards.discardPile.size();
+
+        case CardSelectTask::OMNISCIENCE:   // grid position (seekGridOrder)
+            return a.getSelectIdx() >= 0 && a.getSelectIdx() < bc.cards.drawPile.size();
+
+        case CardSelectTask::WISH:          // BecomeAlmighty, FameAndFortune, LiveForever
+            return a.getSelectIdx() >= 0 && a.getSelectIdx() < 3;
+
+        case CardSelectTask::STANCE_CHOICE: // Wrath, Calm
+            return a.getSelectIdx() >= 0 && a.getSelectIdx() < 2;
+
+        case CardSelectTask::FOREIGN_INFLUENCE:   // idx 3 = skip
+            return a.getSelectIdx() >= 0 && a.getSelectIdx() < 4;
 
         case CardSelectTask::EXHUME:
             if (a.getSelectIdx() < 0 || a.getSelectIdx() >= bc.cards.exhaustPile.size()) {
@@ -169,18 +184,12 @@ bool isValidSingleCardSelectAction(const BattleContext &bc, const search::Action
             return c.getType() == sts::CardType::POWER || c.getType() == sts::CardType::ATTACK;
         }
 
-        case CardSelectTask::SECRET_TECHNIQUE: {
-            if (a.getSelectIdx() < 0 || a.getSelectIdx() >= bc.cards.drawPile.size()) {
-                return false;
-            }
-            return bc.cards.drawPile[a.getSelectIdx()].getType() == CardType::SKILL;
-        }
 
-        case CardSelectTask::SECRET_WEAPON: {
-            if (a.getSelectIdx() < 0 || a.getSelectIdx() >= bc.cards.drawPile.size()) {
-                return false;
-            }
-            return bc.cards.drawPile[a.getSelectIdx()].getType() == CardType::ATTACK;
+
+        case CardSelectTask::SECRET_TECHNIQUE:
+        case CardSelectTask::SECRET_WEAPON: {   // the select index is the grid position (drawGridOrder)
+            int order[CardManager::MAX_GROUP_SIZE];
+            return a.getSelectIdx() >= 0 && a.getSelectIdx() < bc.drawGridOrder(order);
         }
 
         case CardSelectTask::SEEK:
@@ -212,6 +221,45 @@ bool isValidMultiCardSelectAction(const BattleContext &bc, const search::Action 
             const auto selected = a.getSelectedIdxs();
             for (auto x : selected) {
                 if (x >= bc.cards.cardsInHand) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        case sts::CardSelectTask::DISCARD:     // exactly pickCount (the screen opens only when hand > amount)
+        case sts::CardSelectTask::FORETHOUGHT_MANY:
+        case sts::CardSelectTask::RETAIN: {    // up to pickCount, zero allowed
+            const auto selected = a.getSelectedIdxs();
+            const int n = static_cast<int>(selected.size());
+            if (bc.cardSelectInfo.cardSelectTask == sts::CardSelectTask::DISCARD ?
+                n != bc.cardSelectInfo.pickCount : n > bc.cardSelectInfo.pickCount) {
+                return false;
+            }
+            for (auto x : selected) {
+                if (x >= bc.cards.cardsInHand) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        case sts::CardSelectTask::SCRY: {      // any number of the top data0 cards (grid 0 = top)
+            for (auto x : a.getSelectedIdxs()) {
+                if (x >= bc.cardSelectInfo.data0) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        case sts::CardSelectTask::MEDITATE: {  // exactly pickCount discard pile cards
+            const auto selected = a.getSelectedIdxs();
+            if (static_cast<int>(selected.size()) != bc.cardSelectInfo.pickCount) {
+                return false;
+            }
+            for (auto x : selected) {
+                if (x >= bc.cards.discardPile.size()) {
                     return false;
                 }
             }
@@ -346,7 +394,11 @@ void executeSingleCardSelectActionHelper(BattleContext &bc, search::Action a) {
             break;
 
         case CardSelectTask::DISCOVERY:
-            bc.chooseDiscoveryCard(bc.cardSelectInfo.discovery_Cards()[idx]);
+            if (idx == 3) {
+                bc.skipDiscovery();
+            } else {
+                bc.chooseDiscoveryCard(bc.cardSelectInfo.discovery_Cards()[idx]);
+            }
             break;
 
         case CardSelectTask::DUAL_WIELD:
@@ -373,49 +425,103 @@ void executeSingleCardSelectActionHelper(BattleContext &bc, search::Action a) {
             bc.chooseDiscardToHandCard(idx, false);
             break;
 
-        case CardSelectTask::LIQUID_MEMORIES_POTION:
+        case CardSelectTask::LIQUID_MEMORIES_POTION: {
             bc.chooseDiscardToHandCard(idx, true);
+            const int left = bc.cardSelectInfo.pickCount - 1;
+            if (left > 0 && !bc.cards.discardPile.empty()) {
+                bc.addToTop({[=] (BattleContext &b) { b.openSimpleCardSelectScreen(CardSelectTask::LIQUID_MEMORIES_POTION, left); }});
+            }
             break;
+        }
 
         case CardSelectTask::SECRET_TECHNIQUE:
-            bc.chooseDrawToHandCards(&idx, 1);
+        case CardSelectTask::SECRET_WEAPON: {
+            int order[CardManager::MAX_GROUP_SIZE];
+            bc.drawGridOrder(order);
+            bc.chooseDrawToHandCards(&order[idx], 1);
             break;
-
-        case CardSelectTask::SECRET_WEAPON:
-            bc.chooseDrawToHandCards(&idx, 1);
-            break;
+        }
 
         case CardSelectTask::WARCRY:
             bc.chooseWarcryCard(idx);
             break;
 
-        case CardSelectTask::MEDITATE:
         case CardSelectTask::NIGHTMARE:
-        case CardSelectTask::RECYCLE:
+            bc.chooseNightmareCard(idx);
+            break;
+
         case CardSelectTask::SETUP:
-        case CardSelectTask::SEEK:
-            // not implemented
+            bc.chooseSetupCard(idx);
+            break;
+
+        case CardSelectTask::RECYCLE:
+            bc.chooseRecycleCard(idx);
+            break;
+
+        case CardSelectTask::SEEK:   // the select index is the grid position (seekGridOrder)
+            bc.chooseSeekCard(idx);
+            break;
+
+        case CardSelectTask::OMNISCIENCE:
+            watcher::chooseOmniscienceCard(bc, idx);
+            break;
+
+        case CardSelectTask::WISH:
+        case CardSelectTask::STANCE_CHOICE:
+            watcher::chooseOption(bc, idx);
+            break;
+
+        case CardSelectTask::FOREIGN_INFLUENCE:
+            watcher::chooseForeignInfluenceCard(bc, idx);
+            break;
+
         case CardSelectTask::INVALID:
         default:
             break;
     }
 }
 
-void executeMultiCardSelectActionHelper(BattleContext &bc, search::Action a) {
+void executeMultiCardSelectActionHelper(BattleContext &bc, const fixed_list<int,10> &order) {
     // assumed to be valid action here
     switch (bc.cardSelectInfo.cardSelectTask) {
 
         case sts::CardSelectTask::EXHAUST_MANY:
-            bc.chooseExhaustCards(a.getSelectedIdxs());
+            bc.chooseExhaustCards(order);
             break;
 
         case sts::CardSelectTask::GAMBLE:
-            bc.chooseGambleCards(a.getSelectedIdxs());
+            bc.chooseGambleCards(order);
+            break;
+
+        case sts::CardSelectTask::DISCARD:
+            bc.chooseDiscardCards(order);
+            break;
+
+        case sts::CardSelectTask::RETAIN:
+            bc.chooseRetainCards(order);
+            break;
+
+        case sts::CardSelectTask::FORETHOUGHT_MANY:
+            bc.chooseForethoughtCards(order);
+            break;
+
+        case sts::CardSelectTask::SCRY:
+            watcher::chooseScryCards(bc, order);
+            break;
+
+        case sts::CardSelectTask::MEDITATE:
+            watcher::chooseMeditateCards(bc, order);
             break;
 
         default:
             break;
     }
+}
+
+void search::Action::executeOrdered(BattleContext &bc, const fixed_list<int,10> &order) const {
+    executeMultiCardSelectActionHelper(bc, order);
+    bc.inputState = InputState::EXECUTING_ACTIONS;
+    bc.executeActions();
 }
 
 void search::Action::execute(BattleContext &bc) const {
@@ -430,6 +536,9 @@ void search::Action::execute(BattleContext &bc) const {
 
     switch (getActionType()) {
         case ActionType::CARD: {
+            if (bc.cards.hand[getSourceIdx()].requiresTarget() && bc.player.hasStatus<PS::SURROUNDED>()) {
+                bc.player.lastTargetedMonster = static_cast<std::int8_t>(getTargetIdx());
+            }
             const CardQueueItem item(bc.cards.hand[getSourceIdx()], getTargetIdx(), bc.player.energy);
             bc.addToBotCard(item);
             break;
@@ -439,6 +548,9 @@ void search::Action::execute(BattleContext &bc) const {
             if (getTargetIdx() > 5) {
                 bc.discardPotion(getSourceIdx());
             } else {
+                if (potionRequiresTarget(bc.potions[getSourceIdx()]) && bc.player.hasStatus<PS::SURROUNDED>()) {
+                    bc.player.lastTargetedMonster = static_cast<std::int8_t>(getTargetIdx());
+                }
                 bc.drinkPotion(getSourceIdx(), getTargetIdx());
             }
             break;
@@ -449,7 +561,7 @@ void search::Action::execute(BattleContext &bc) const {
             break;
 
         case ActionType::MULTI_CARD_SELECT:
-            executeMultiCardSelectActionHelper(bc, *this);
+            executeMultiCardSelectActionHelper(bc, getSelectedIdxs());
             break;
 
         case ActionType::END_TURN:
@@ -490,7 +602,7 @@ std::vector<search::Action> search::Action::enumerateCardSelectActions(const Bat
             break;
 
         case CardSelectTask::DISCOVERY:
-            for (int i = 0; i < 3; ++i) {
+            for (int i = 0; i < (bc.cardSelectInfo.discovery_CanSkip() ? 4 : 3); ++i) {
                 actions.push_back({Action(search::ActionType::SINGLE_CARD_SELECT, i)});
             }
             break;
@@ -512,28 +624,75 @@ std::vector<search::Action> search::Action::enumerateCardSelectActions(const Bat
             break;
 
         case CardSelectTask::FORETHOUGHT:
+        case CardSelectTask::NIGHTMARE:
+        case CardSelectTask::RECYCLE:
+        case CardSelectTask::SETUP:
         case CardSelectTask::WARCRY:
             setupCardOptionsHelper(actions, bc.cards.hand.begin(), bc.cards.hand.begin() + bc.cards.cardsInHand);
             break;
 
+        case CardSelectTask::SEEK:
+        case CardSelectTask::OMNISCIENCE:
+            for (int i = 0; i < bc.cards.drawPile.size(); ++i) {
+                actions.emplace_back(search::ActionType::SINGLE_CARD_SELECT, i);
+            }
+            break;
+
+        case CardSelectTask::WISH:
+        case CardSelectTask::STANCE_CHOICE:
+        case CardSelectTask::FOREIGN_INFLUENCE: {
+            const int n = bc.cardSelectInfo.cardSelectTask == CardSelectTask::WISH ? 3 :
+                          bc.cardSelectInfo.cardSelectTask == CardSelectTask::STANCE_CHOICE ? 2 : 4;
+            for (int i = 0; i < n; ++i) {
+                actions.emplace_back(search::ActionType::SINGLE_CARD_SELECT, i);
+            }
+            break;
+        }
+
+        case CardSelectTask::SCRY:       // every subset of the scried cards (the search encoding holds 10)
+        case CardSelectTask::MEDITATE: { // every discard subset of exactly pickCount cards
+            const bool scry = bc.cardSelectInfo.cardSelectTask == CardSelectTask::SCRY;
+            const int range = std::min(10, scry ? static_cast<int>(bc.cardSelectInfo.data0)
+                                                : static_cast<int>(bc.cards.discardPile.size()));
+            for (int bits = 0; bits < (1 << range); ++bits) {
+                int n = 0;
+                for (int x = bits; x; x &= x - 1) ++n;
+                if (scry || n == bc.cardSelectInfo.pickCount) {
+                    actions.emplace_back(search::ActionType::MULTI_CARD_SELECT, bits);
+                }
+            }
+            break;
+        }
+
+        case CardSelectTask::DISCARD:     // every hand subset of exactly pickCount cards
+        case CardSelectTask::FORETHOUGHT_MANY:
+        case CardSelectTask::RETAIN: {    // every hand subset of at most pickCount cards
+            const bool exact = bc.cardSelectInfo.cardSelectTask == CardSelectTask::DISCARD;
+            for (int bits = 0; bits < (1 << bc.cards.cardsInHand); ++bits) {
+                int n = 0;
+                for (int x = bits; x; x &= x - 1) ++n;
+                if (exact ? n == bc.cardSelectInfo.pickCount : n <= bc.cardSelectInfo.pickCount) {
+                    actions.emplace_back(search::ActionType::MULTI_CARD_SELECT, bits);
+                }
+            }
+            break;
+        }
+
         case CardSelectTask::HEADBUTT:
+        case CardSelectTask::HOLOGRAM:
         case CardSelectTask::LIQUID_MEMORIES_POTION:
             setupCardOptionsHelper(actions, bc.cards.discardPile.begin(), bc.cards.discardPile.end());
             break;
 
         case CardSelectTask::SECRET_TECHNIQUE:
-            setupCardOptionsHelper(actions, bc.cards.drawPile.begin(), bc.cards.drawPile.end(),
-                                   [] (const CardInstance &c) {
-                                       return c.getType() == CardType::SKILL;
-                                   });
+        case CardSelectTask::SECRET_WEAPON: {
+            int order[CardManager::MAX_GROUP_SIZE];
+            const int n = bc.drawGridOrder(order);
+            for (int i = 0; i < n; ++i) {
+                actions.emplace_back(search::ActionType::SINGLE_CARD_SELECT, i);
+            }
             break;
-
-        case CardSelectTask::SECRET_WEAPON:
-            setupCardOptionsHelper(actions, bc.cards.drawPile.begin(), bc.cards.drawPile.end(),
-                                   [] (const CardInstance &c) {
-                                       return c.getType() == CardType::ATTACK;
-                                   });
-            break;
+        }
 
         case CardSelectTask::EXHAUST_MANY:
         case CardSelectTask::GAMBLE:

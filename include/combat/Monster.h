@@ -19,7 +19,7 @@
 
 namespace sts {
 
-    class BattleContext;
+    struct BattleContext;
 
     struct DamageInfo {
         int damage = 0;
@@ -56,9 +56,9 @@ namespace sts {
         std::int16_t mark = 0;
         std::int8_t metallicize = 0;
         std::int8_t platedArmor = 0;
-        std::int8_t poison = 0;
+        int poison = 0;
         std::int8_t regen = 0;
-        std::int8_t shackled = 0;
+        int shackled = 0;   // Shifting (Transient) restores the damage taken: 226 and more with +100 Strength (int8 wrapped)
         int strength = 0;
         int vulnerable = 0;
         int weak = 0;
@@ -137,6 +137,7 @@ namespace sts {
         void attacked(BattleContext &bc, int damage);
         void damageUnblockedHelper(BattleContext &bc, int damage);
         void damage(BattleContext &bc, int damage);
+        void loseHp(BattleContext &bc, int amount);   // DamageInfo HP_LOSS: no block, no Intangible (only IntangiblePlayer)
         void onHpLost(BattleContext &bc, int amount);
         void removeDebuffs();
 
@@ -154,7 +155,8 @@ namespace sts {
         // todo make monsterData const as well and move logic to move actions
         [[nodiscard]] MMID getMoveForRoll(BattleContext &bc, int &monsterData, int roll) const;
 
-        [[nodiscard]] int calculateDamageToPlayer(const BattleContext &bc, int baseDamage) const;
+        [[nodiscard]] int calculateDamageToPlayer(const BattleContext &bc, int baseDamage) const;   // the intent
+        [[nodiscard]] int calculateAttackDamageToPlayer(const BattleContext &bc, int baseDamage) const;   // the hit
         void attackPlayerHelper(BattleContext &bc, int baseDamage, int times=1);
         void takeTurn(BattleContext &bc);
         [[nodiscard]] DamageInfo getMoveBaseDamage(const BattleContext &bc) const;
@@ -167,6 +169,7 @@ namespace sts {
         void spawnBronzeOrbs(BattleContext &bc); // Bronze Automaton
         void stasisAction(BattleContext &bc); // Bronze Orb
         void returnStasisCard(BattleContext &bc);
+        void bronzeAutomatonNextMove(const BattleContext &bc, MonsterMoveId last);
         void reptomancerSummon(BattleContext &bc, int daggerCount);
 
         [[nodiscard]] static int getAliveGremlinCount(const BattleContext &bc);
@@ -347,7 +350,12 @@ namespace sts {
                 return;
 
             case MonsterStatus::POISON:
-                poison += amount;
+                poison = hasStatus<MS::POISON>() ? poison + amount : std::min(9999, amount);
+                setHasStatus<s>(true);
+                return;
+
+            case MonsterStatus::SHACKLED:   // Piercing Wail (GainStrengthPower is a debuff)
+                shackled += amount;
                 setHasStatus<s>(true);
                 return;
 

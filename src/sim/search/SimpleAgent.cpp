@@ -7,6 +7,7 @@
 #include "sim/PrintHelpers.h"
 
 #include <map>
+#include <chrono>
 #include <array>
 #include <bitset>
 #include <thread>
@@ -479,9 +480,17 @@ void search::SimpleAgent::stepBattleCardSelect(BattleContext &bc) {
             break;
 
         case CardSelectTask::FORETHOUGHT:
+        case CardSelectTask::NIGHTMARE:
+        case CardSelectTask::SETUP:
         case CardSelectTask::WARCRY:
+        case CardSelectTask::DISCARD:
             setupCardOptionsHelper(actions, bc.cards.hand.begin(), bc.cards.hand.begin() + bc.cards.cardsInHand);
             break;
+
+        case CardSelectTask::FORETHOUGHT_MANY: // move nothing
+        case CardSelectTask::RETAIN: // retain nothing
+            takeAction(bc, search::Action(search::ActionType::MULTI_CARD_SELECT, 0));
+            return;
 
         case CardSelectTask::HEADBUTT:
         case CardSelectTask::LIQUID_MEMORIES_POTION:
@@ -544,6 +553,15 @@ void search::SimpleAgent::stepBattleCardSelect(BattleContext &bc) {
         case CardSelectTask::RECYCLE:
             takeAction(bc, actions.back().first);
             break;
+
+        case CardSelectTask::DISCARD: {   // discard the pickCount lowest priority cards
+            int bits = 0;
+            for (int k = 0; k < bc.cardSelectInfo.pickCount && k < static_cast<int>(actions.size()); ++k) {
+                bits |= 1 << actions[actions.size() - 1 - k].first.getSelectIdx();
+            }
+            takeAction(bc, search::Action(search::ActionType::MULTI_CARD_SELECT, bits));
+            break;
+        }
 
         case CardSelectTask::EXHAUST_MANY:
         case CardSelectTask::INVALID:

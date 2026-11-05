@@ -2,6 +2,7 @@
 // Created by gamerpuppy on 6/24/2021.
 //
 
+#include <vector>
 #include <cmath>
 #include <cassert>
 
@@ -575,10 +576,6 @@ struct RoomConstructorData {
         }
     }
 
-    void setCurDataOnly(const MapNode &node) {
-        rowData |= 1ULL << ((unsigned int)node.room + node.x*8U);
-    }
-
     void setNextDataOnly(const MapNode &node) {
         if (node.edgeCount == 1) {
             for (int i = 0; i < node.edgeCount; i++) {
@@ -702,7 +699,6 @@ void assignRoomsRow(Map &map, RoomConstructorData &data, int row) {
             data.setNextDataOnly(node);
         } else if (row == 7 || row == 13) {
             assignRoomToNode(map, node, data);
-            data.setCurDataOnly(node);
         } else {
             assignRoomToNode(map, node, data);
             data.setData(node);
@@ -722,7 +718,8 @@ void assignRoomsToNodes(Map &map, Room *rooms, int roomsSize) {
 void assignRooms(Map &map, Random &rng, int ascensionLevel) {
     RoomCounts counts = getRoomCountsAndAssignFixed(map);
 
-    Room rooms[counts.unassigned];
+    std::vector<Room> roomsVec(counts.unassigned);
+    Room *rooms = roomsVec.data();
     fillRoomArray(rooms, counts, ascensionLevel > 0 ? ELITE_ROOM_CHANCE_A1 : ELITE_ROOM_CHANCE_A0);
 
     for (int i=counts.unassigned; i>1; i--) {

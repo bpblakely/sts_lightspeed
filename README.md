@@ -1,4 +1,38 @@
-# sts_lightspeed
+# sts_lightspeed: all characters, all ascensions, RL environment
+
+A fork of [gamerpuppy/sts_lightspeed](https://github.com/gamerpuppy/sts_lightspeed), a fast C++ simulator of Slay the
+Spire (desktop V2.3.4). It is unofficial, not affiliated with or endorsed by Mega Crit, and contains no game files.
+
+What this fork adds:
+
+- Silent, Defect and Watcher, next to Ironclad.
+- Ascensions 0 to 20. A0 and A20 were checked most closely; A1 to A19 are best effort.
+- Corrections found by comparing runs with the real game. The same seed and actions aim to give the same run, RNG included.
+- `env::Env` and the Python module `sts_env`: one decision per step, an action mask, and observations that hold only what a
+  player can see. Reference: `docs/env.md`.
+
+Known gap: one recorded Silent case still differs from the game. The recorded runs are not public, so these results
+cannot be checked from this repo alone. To compare a run with your own copy of the game, use
+[sts-rl-tools](https://github.com/bpblakely/sts-rl-tools), which also has the Python layer, in-game playback and a trained example model.
+
+## Build
+
+Tested on Windows 11 with Visual Studio 2022 and Python 3.10. Other platforms are not tested. Upstream's console apps are
+off by default (`-DSTS_UPSTREAM_APPS=ON`).
+
+    git clone --recurse-submodules https://github.com/bpblakely/sts_lightspeed.git
+    cd sts_lightspeed
+    cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DSTS_PYTHON=ON -DPYTHON_EXECUTABLE=<python>
+    cmake --build build --config Release --parallel
+
+Checks and speed:
+
+    build/Release/sts_env_check.exe check 200 20
+    build/Release/sts_env_check.exe control 20
+    build/Release/sts_env_check.exe bench 16 5
+
+
+## Original sts_lightspeed README
 
 For tree search and simulation of the popular rogue-like deckbuilder game Slay The Spire
 

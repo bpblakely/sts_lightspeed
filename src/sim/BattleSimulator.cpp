@@ -320,16 +320,25 @@ void BattleSimulator::printCardSelectActions(std::ostream &os) const {
             break;
 
         case CardSelectTask::FORETHOUGHT: {
-            if (bc->cardSelectInfo.canPickAnyNumber) {
-                // todo unsupported
-                assert(false);
-                os << "Forethought: Choose a card to put on bottom of your draw pile.\n";
-            } else {
-                os << "Forethought: Choose card to put on bottom of your draw pile.\n";
-            }
+            os << "Forethought: Choose card to put on bottom of your draw pile.\n";
             printCardOptionsHelper(os, bc->cards.hand.begin(), bc->cards.hand.begin() + bc->cards.cardsInHand);
             break;
         }
+
+        case CardSelectTask::DISCARD:
+            os << "Choose exactly " << bc->cardSelectInfo.pickCount << " cards to discard.\n";
+            printCardOptionsHelper(os, bc->cards.hand.begin(), bc->cards.hand.begin() + bc->cards.cardsInHand);
+            break;
+
+        case CardSelectTask::FORETHOUGHT_MANY:
+            os << "Forethought+: Choose any number of cards to put on bottom of your draw pile.\n";
+            printCardOptionsHelper(os, bc->cards.hand.begin(), bc->cards.hand.begin() + bc->cards.cardsInHand);
+            break;
+
+        case CardSelectTask::RETAIN:
+            os << "Choose up to " << bc->cardSelectInfo.pickCount << " cards to retain (or none).\n";
+            printCardOptionsHelper(os, bc->cards.hand.begin(), bc->cards.hand.begin() + bc->cards.cardsInHand);
+            break;
 
         case CardSelectTask::GAMBLE:
             os << "Gamble Action: Choose cards to discard from your hand and redraw that many. (will be sorted to descending order)\n";
@@ -451,15 +460,23 @@ void BattleSimulator::takeCardSelectAction(const std::string &action) {
             break;
 
         case CardSelectTask::FORETHOUGHT:
-            if (bc->cardSelectInfo.canPickAnyNumber) {
-
-            } else {
-                bc->chooseForethoughtCard(std::stoi(action));
-            }
+            bc->chooseForethoughtCard(std::stoi(action));
             break;
 
         case CardSelectTask::GAMBLE:
             bc->chooseGambleCards(getIdxListFromString(action));
+            break;
+
+        case CardSelectTask::DISCARD:
+            bc->chooseDiscardCards(getIdxListFromString(action));
+            break;
+
+        case CardSelectTask::FORETHOUGHT_MANY:
+            bc->chooseForethoughtCards(getIdxListFromString(action));
+            break;
+
+        case CardSelectTask::RETAIN:
+            bc->chooseRetainCards(getIdxListFromString(action));
             break;
 
         case CardSelectTask::HEADBUTT:
@@ -477,7 +494,8 @@ void BattleSimulator::takeCardSelectAction(const std::string &action) {
         case CardSelectTask::MEDITATE:  // todo
             break;
 
-        case CardSelectTask::NIGHTMARE:  // todo
+        case CardSelectTask::NIGHTMARE:
+            bc->chooseNightmareCard(std::stoi(action));
             break;
 
         case CardSelectTask::RECYCLE: // todo
@@ -493,7 +511,8 @@ void BattleSimulator::takeCardSelectAction(const std::string &action) {
         case CardSelectTask::SEEK:  // todo
             break;
 
-        case CardSelectTask::SETUP:  // todo
+        case CardSelectTask::SETUP:
+            bc->chooseSetupCard(std::stoi(action));
             break;
 
         case CardSelectTask::WARCRY:

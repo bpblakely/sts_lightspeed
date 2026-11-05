@@ -3,6 +3,7 @@
 //
 
 #include "combat/Monster.h"
+#include "constants/MonsterIntents.h"
 
 #include "game/Random.h"
 #include "combat/BattleContext.h"
@@ -21,9 +22,7 @@ void Monster::applyStartOfTurnPowers(BattleContext &bc) {
         block = 0;
     }
 
-    if (hasStatus<MS::CHOKED>()) {
-        setHasStatus<MS::CHOKED>(false);
-    }
+    removeStatus<MS::CHOKED>();
 
     if (hasStatus<MS::FLIGHT>()) {
         setStatus<MS::FLIGHT>(bc.ascension >= 17 ? 4 : 3);
@@ -34,7 +33,7 @@ void Monster::applyStartOfTurnPowers(BattleContext &bc) {
     }
 
     if (hasStatus<MS::POISON>() && !bc.monsters.areMonstersBasicallyDead()) {
-        bc.addToBot(Actions::PoisonLoseHpAction());
+        bc.addToBot(Actions::PoisonLoseHpAction(idx));
     }
 }
 
@@ -112,6 +111,10 @@ void Monster::construct(BattleContext &bc, MonsterId monsterId, int monsterIdx) 
     initHp(bc.monsterHpRng, bc.ascension);
 
     switch (id) {
+        case MonsterId::GIANT_HEAD:
+            miscInfo = 5;
+            break;
+
         case MonsterId::GREEN_LOUSE:
         case MonsterId::RED_LOUSE:
             if (bc.ascension >= 2) {
@@ -263,7 +266,15 @@ bool Monster::doesEscapeNext() const {
 }
 
 bool Monster::isAttacking() const {
-    return isMoveAttack(moveHistory[0]);
+    switch (getMoveIntent(moveHistory[0])) {
+        case Intent::ATTACK:
+        case Intent::ATTACK_BUFF:
+        case Intent::ATTACK_DEBUFF:
+        case Intent::ATTACK_DEFEND:
+            return true;
+        default:
+            return false;
+    }
 }
 
 void Monster::heal(int amount) {
@@ -281,7 +292,11 @@ void Monster::addBlock(int amount) {
 }
 
 void Monster::die(BattleContext &bc) {
+    if (id == MonsterId::MUGGER) {
+        bc.aiRng.random(2);
+    }
     --bc.monsters.monstersAlive;
+    const int specimenPoison = hasStatus<MS::POISON>() ? getStatus<MS::POISON>() : 0;
 
     if (id == MonsterId::AWAKENED_ONE && !miscInfo) { // is awakened one stage 1 // todo change to status
         halfDead = true;
@@ -290,11 +305,14 @@ void Monster::die(BattleContext &bc) {
         setMove(MonsterMoveId::AWAKENED_ONE_REBIRTH);
         bc.cardQueue.clear();
 
-    } else if (bc.monsters.monstersAlive == 0 || hasStatus<MS::MINION_LEADER>()) {
+    } else if (bc.monsters.areMonstersBasicallyDead() || hasStatus<MS::MINION_LEADER>()) {
 //            bc.cleanCardQueue(); // todo should this really return like this?
         bc.outcome = Outcome::PLAYER_VICTORY;
+        bc.victoryKeepsCardQueue = id == MonsterId::DARKLING;
         return;
     }
+
+    const int corpseExplosion = hasStatus<MS::CORPSE_EXPLOSION>() ? getStatus<MS::CORPSE_EXPLOSION>() : 0;
 
     if (hasStatus<MS::SPORE_CLOUD>()) {
         // spore cloud always has a value of 2 in game
@@ -302,15 +320,19 @@ void Monster::die(BattleContext &bc) {
 
     } else if (hasStatus<MS::REGROW>()) {
         resetAllStatusEffects();
-        setMove(MMID::DARKLING_REGROW);
         halfDead = true;
+        if (moveHistory[0] != MMID::DARKLING_REGROW) {
+            setMove(MMID::DARKLING_REGROW);
+            const int i = idx;
+            bc.addToBot({[=](BattleContext &b) { b.monsters.arr[i].setMove(MMID::DARKLING_REGROW); }});
+        }
 
     } else if (hasStatus<MS::STASIS>()) {
         returnStasisCard(bc);
     }
 
-    if (hasStatus<MS::CORPSE_EXPLOSION>()) {
-        int damage = maxHp * getStatus<MS::CORPSE_EXPLOSION>();
+    if (corpseExplosion) {
+        int damage = maxHp * corpseExplosion;
         bc.addToBot( Actions::DamageAllEnemy(damage) );
     }
 
@@ -319,8 +341,13 @@ void Monster::die(BattleContext &bc) {
         bc.addToBot( Actions::DrawCards(1) );
     }
 
-    if (bc.player.hasRelic<RelicId::THE_SPECIMEN>()) {
-        bc.addToBot( Actions::SetState(InputState::SELECT_ENEMY_THE_SPECIMEN_APPLY_POISON) );
+    if (bc.player.hasRelic<RelicId::THE_SPECIMEN>() && specimenPoison > 0) {
+        bc.addToBot({[=](BattleContext &b) {
+            const int target = b.monsters.getRandomMonsterIdx(b.cardRandomRng, true);
+            if (target >= 0) {
+                b.addToTop(Actions::DebuffEnemy<MS::POISON>(target, specimenPoison, false));
+            }
+        }});
     }
 }
 
@@ -359,12 +386,24 @@ void Monster::attackedUnblockedHelper(BattleContext &bc, int damage) { // todo, 
         bc.addToBot(Actions::MonsterGainBlock(this->idx, getStatus<MS::CURL_UP>()) );
         setHasStatus<MS::CURL_UP>(false);
 
-    } else if (hasStatus<MS::FLIGHT>() && damage > 0) {
-        auto flight = getStatus<MS::FLIGHT>();
-        if (flight == 1) {
-            setMove(MMID::BYRD_STUNNED);
-        }
-        setStatus<MS::FLIGHT>(flight-1);
+    } else if (hasStatus<MS::FLIGHT>() && damage > 0 && static_cast<float>(damage) / 2.0f < static_cast<float>(curHp)) {
+        const int myIdx = idx;
+        bc.addToBot({[=] (BattleContext &bc) {
+            auto &m = bc.monsters.arr[myIdx];
+            if (!m.hasStatus<MS::FLIGHT>()) {
+                return;
+            }
+            const int flight = m.getStatus<MS::FLIGHT>();
+            if (flight > 1) {
+                m.setStatus<MS::FLIGHT>(flight-1);
+                return;
+            }
+            m.setStatus<MS::FLIGHT>(0);
+            m.setHasStatus<MS::FLIGHT>(false);
+            bc.addToBot({[=] (BattleContext &bc) {
+                bc.monsters.arr[myIdx].setMove(MMID::BYRD_STUNNED);
+            }});
+        }});
 
     } else if (hasStatus<MS::MALLEABLE>() || hasStatus<MS::REACTIVE>()) {
         if (hasStatus<MS::MALLEABLE>()) {
@@ -381,9 +420,6 @@ void Monster::attackedUnblockedHelper(BattleContext &bc, int damage) { // todo, 
                 setStatus<MS::REACTIVE>(getStatus<MS::REACTIVE>()+1);
             }
         }
-
-    } else if (hasStatus<MS::THORNS>()) {
-        bc.addToTop( Actions::DamagePlayer(getStatus<MS::THORNS>()) );
 
     } else if (hasStatus<MS::ASLEEP>()) {
         // lagavulin
@@ -421,14 +457,18 @@ void Monster::attacked(BattleContext &bc, int damage) {
         }
     }
 
-    if (hasStatus<MS::ANGRY>()) { // onAttacked
-        buff<MS::STRENGTH>(getStatus<MS::ANGRY>());
-    }
-
     const bool hadBlock = block > 0;
     const int tempDamage = damage;
     damage -= block;
     block = std::max(0, block - tempDamage);
+
+    if (hasStatus<MS::ANGRY>() && damage > 0) {
+        buff<MS::STRENGTH>(getStatus<MS::ANGRY>());
+    }
+
+    if (hasStatus<MS::BLOCK_RETURN>()) {
+        bc.addToTop(Actions::GainBlock(getStatus<MS::BLOCK_RETURN>()));
+    }
 
     if (hadBlock && block == 0 && bc.player.hasRelic<RelicId::HAND_DRILL>()) {
         bc.addToBot(Actions::DebuffEnemy<MS::VULNERABLE>(idx, 2, false) );
@@ -436,6 +476,10 @@ void Monster::attacked(BattleContext &bc, int damage) {
 
     if (damage > 0) { // todo can damage be zero???
         attackedUnblockedHelper(bc, damage);
+    }
+
+    if (hasStatus<MS::THORNS>()) {
+        bc.addToTop( Actions::DamagePlayer(getStatus<MS::THORNS>()) );
     }
 }
 
@@ -474,7 +518,7 @@ void Monster::damage(BattleContext &bc, int damage) {
         damage = 0;
     }
 
-    if (hasStatus<MS::INTANGIBLE>()) { // this is probably wrong with potions
+    if (hasStatus<MS::INTANGIBLE>()) {
         if (damage > 0) {
             damage = 1;
         }
@@ -494,6 +538,16 @@ void Monster::damage(BattleContext &bc, int damage) {
     } else {
         return;
     }
+}
+
+void Monster::loseHp(BattleContext &bc, int amount) {
+    if (isDying() || isEscaping() || amount <= 0) {
+        return;
+    }
+    if (hasStatus<MS::INTANGIBLE>()) {
+        amount = 1;
+    }
+    damageUnblockedHelper(bc, amount);
 }
 
 void Monster::onHpLost(BattleContext &bc, int amount) {
@@ -523,7 +577,8 @@ void Monster::onHpLost(BattleContext &bc, int amount) {
                 if (newModeShiftAmount <= 0) {
                     removeStatus<MS::MODE_SHIFT>();
                     setMove(MMID::THE_GUARDIAN_DEFENSIVE_MODE);
-                    bc.addToBot( Actions::MonsterGainBlock(idx, 20) );
+                    const int i = idx;
+                    bc.addToBot({[i](BattleContext &b) { b.addToBot( Actions::MonsterGainBlock(i, 20) ); }});
                 } else {
                     setStatus<MS::MODE_SHIFT>(newModeShiftAmount);
                 }
@@ -553,7 +608,9 @@ void Monster::removeDebuffs() {
 
 void Monster::resetAllStatusEffects() {
     statusBits = 0;
-    setStatus<MS::STRENGTH>(0);
+    artifact = blockReturn = choked = corpseExplosion = lockOn = metallicize = platedArmor = regen = shackled = 0;
+    mark = 0;
+    poison = strength = vulnerable = weak = 0;
     block = 0;
 }
 
@@ -561,13 +618,6 @@ void Monster::resetAllStatusEffects() {
 int Monster::calculateDamageToPlayer(const BattleContext &bc, int baseDamage) const {
     const auto &p = bc.player;
     auto damage = static_cast<float>(baseDamage + getStatus<MS::STRENGTH>());
-
-    if (p.hasStatus<PS::SURROUNDED>()) { // todo this is probably wrong
-        const bool facingSelf = p.lastTargetedMonster == idx || bc.monsters.arr[p.lastTargetedMonster].isDeadOrEscaped();
-        if (!facingSelf) {
-            damage *= 1.5;
-        }
-    }
 
     if (hasStatus<MS::WEAK>()) {
         if (p.hasRelic<RelicId::PAPER_KRANE>()) {
@@ -589,7 +639,12 @@ int Monster::calculateDamageToPlayer(const BattleContext &bc, int baseDamage) co
         damage *= 2;
     }
 
-    // apply backIdx attack for spire guard elites
+    if (p.hasStatus<PS::SURROUNDED>()) {
+        const bool facingSelf = p.lastTargetedMonster == idx || bc.monsters.arr[p.lastTargetedMonster].isDeadOrEscaped();
+        if (!facingSelf) {
+            damage = static_cast<float>(static_cast<int>(damage * 1.5f));
+        }
+    }
 
     if (p.hasStatus<PS::INTANGIBLE>()) {
         damage = std::min(damage, static_cast<float>(1));
@@ -598,8 +653,33 @@ int Monster::calculateDamageToPlayer(const BattleContext &bc, int baseDamage) co
     return std::max(static_cast<int>(std::floor(damage)), 0);
 }
 
+int Monster::calculateAttackDamageToPlayer(const BattleContext &bc, int baseDamage) const {
+    const auto &p = bc.player;
+    auto damage = static_cast<float>(baseDamage + getStatus<MS::STRENGTH>());
+    if (hasStatus<MS::WEAK>()) {
+        damage *= p.hasRelic<RelicId::PAPER_KRANE>() ? 0.6f : 0.75f;
+    }
+    if (p.hasStatus<PS::VULNERABLE>()) {
+        damage *= p.hasRelic<RelicId::ODD_MUSHROOM>() ? 1.25f : 1.5f;
+    }
+    if (p.stance == Stance::WRATH) {
+        damage *= 2;
+    }
+    if (p.hasStatus<PS::INTANGIBLE>()) {
+        damage = std::min(damage, static_cast<float>(1));
+    }
+    int out = std::max(static_cast<int>(std::floor(damage)), 0);
+    if (p.hasStatus<PS::SURROUNDED>()) {
+        const bool facingSelf = p.lastTargetedMonster == idx || bc.monsters.arr[p.lastTargetedMonster].isDeadOrEscaped();
+        if (!facingSelf) {
+            out = static_cast<int>(static_cast<float>(out) * 1.5f);
+        }
+    }
+    return out;
+}
+
 void Monster::attackPlayerHelper(BattleContext &bc, int baseDamage, int times) {
-    const int damage = calculateDamageToPlayer(bc, baseDamage);
+    const int damage = calculateAttackDamageToPlayer(bc, baseDamage);
 
     for (int i = 0; i < times; i++) {
         bc.addToBot(Actions::AttackPlayer(idx, damage));

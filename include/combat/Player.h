@@ -17,18 +17,16 @@
 #include <cstdint>
 #include <bitset>
 #include <map>
+#include <array>
 
 #include <constants/CharacterClasses.h>
 #include <constants/Relics.h>
 #include <constants/PlayerStatusEffects.h>
 
-// powers that use justApplied:
-// Vulnerable, requires isSourceMonster and actionManager turn has ended
-// Frail, requires isSourceMonster
 
 namespace sts {
 
-    class BattleContext;
+    struct BattleContext;
 
     struct Player {
         CharacterClass cc;
@@ -36,12 +34,33 @@ namespace sts {
         int16_t gold = 0;
         int curHp = 80;
         int maxHp = 80;
+        bool bloodied = false;
         int energy = 0;
         int8_t energyPerTurn = 3;
-        int8_t cardDrawPerTurn = 5; // AbstractPlayer gameHandSize
+        int8_t cardDrawPerTurn = 5;
 
         Stance stance = Stance::NEUTRAL;
+
+        static constexpr int MAX_ORBS = 10;
         int8_t orbSlots = 0;
+        std::array<Orb, MAX_ORBS> orbs{};
+        std::array<std::int16_t, MAX_ORBS> orbDarkEvoke{};
+        std::int16_t lightningChanneledThisCombat = 0;
+        std::int16_t frostChanneledThisCombat = 0;          // (Blizzard)
+
+        // Defect powers without a PlayerStatus entry (adding entries would move the observation's offsets; shown in
+        // the obs v2 class block instead)
+        std::int16_t stormAmount = 0;
+        std::int16_t heatsinkAmount = 0;
+        std::uint16_t stormSeq = 0;             // statusSeq of StormPower (see statusSeq)
+        std::int16_t machineLearningAmount = 0;
+        std::int16_t selfRepairAmount = 0;
+        bool reboundJustEvoked = false;
+        bool emotionChipPulse = false;
+
+        [[nodiscard]] int orbPassive(int slot) const;
+        [[nodiscard]] int orbEvoke(int slot) const;
+        [[nodiscard]] int filledOrbCount() const;
 
         // for spire spear/shield
         std::int8_t lastTargetedMonster = 1;
@@ -57,6 +76,8 @@ namespace sts {
         std::uint64_t statusBits0 = 0;
         std::uint32_t statusBits1 = 0;
         std::map<PlayerStatus, std::int16_t> statusMap;
+        std::array<std::uint16_t, static_cast<int>(PlayerStatus::THE_BOMB) + 1> statusSeq {};
+        std::uint16_t statusSeqNext = 0;
 
         std::uint64_t relicBits0 = 0;
         std::uint64_t relicBits1 = 0;
@@ -81,6 +102,9 @@ namespace sts {
         int16_t skillsPlayedThisTurn = 0;
         std::bitset<3> orangePelletsCardTypesPlayed;
         int16_t cardsDiscardedThisTurn = 0;
+        // Not PlayerStatus entries so the observation layout keeps its offsets (shown in the obs v2 class block)
+        int16_t retainCardsAmount = 0;
+        bool hoveringKiteTriggered = false;
 
         // currently unused
         int16_t lastAttackUnblockedDamage = 0;
@@ -100,6 +124,7 @@ namespace sts {
 
 
         [[nodiscard]] bool hasStatusRuntime(PlayerStatus s) const;
+        int orderedStatuses(std::array<std::pair<PlayerStatus, int>, 96> &out) const;
         [[nodiscard]] int getStatusRuntime(PlayerStatus s) const; // for values that are stored in the map only
 
         // for statuses classified as debuff only
@@ -130,8 +155,6 @@ namespace sts {
         void gainGold(BattleContext &bc, int amount);
         void useEnergy(int amount);
         void gainEnergy(int amount);
-        void increaseOrbSlots(int amount);
-        void channelOrb(Orb orb);
         [[nodiscard]] bool hasEmptyOrb() const;
 
         void applyEndOfTurnPowers(BattleContext &bc);
@@ -218,6 +241,8 @@ namespace sts {
                 return artifact;
             case PS::DEXTERITY:
                 return dexterity;
+            case PS::FOCUS:
+                return focus;
             case PS::STRENGTH:
                 return strength;
             default:
@@ -246,6 +271,9 @@ namespace sts {
         //static_assert(((int)s) < 64); // did we add too many status effects
         int idx = static_cast<int>(s);
         if (value) {
+            if (!hasStatus<s>()) {
+                statusSeq[idx] = ++statusSeqNext;
+            }
             if (idx < 64) {
                 statusBits0 |= 1ULL << idx;
             } else {
@@ -342,7 +370,7 @@ namespace sts {
             return;
         }
 
-        if (s == PS::DOUBLE_DAMAGE || s == PS::INTANGIBLE) { // todo this is definitely wrong
+        if (s == PS::INTANGIBLE) { // todo this is definitely wrong
             setJustApplied<s>(true);
         }
 

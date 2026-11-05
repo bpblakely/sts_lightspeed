@@ -3,7 +3,7 @@
 //
 
 #ifndef STS_LIGHTSPEED_STS_COMMON_H
-#define STS_LIGHTSPEED_STS_COMMON_Hs
+#define STS_LIGHTSPEED_STS_COMMON_H
 //#define sts_print_debug
 #define sts_asserts
 
@@ -13,6 +13,12 @@
 
 
 #include <cstdint>
+
+namespace sts {
+    inline int gdxRound(float value) {
+        return static_cast<int>(value + 16384.5f) - 16384;
+    }
+}
 
 
 

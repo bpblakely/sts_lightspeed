@@ -866,9 +866,9 @@ void ConsoleSimulator::printEventActions(std::ostream &os) const {
         }
 
         case Event::KNOWING_SKULL: {
-            os << "0: [Riches?] Gain 90 Gold. Lose " << gc->info.hpAmount0 << " HP.\n";
-            os << "1: [Success?] Get a Colorless Card. Lose " << gc->info.hpAmount1 << " HP.\n";
-            os << "2: [A Pick Me Up?] Get a Potion. Lose " << gc->info.hpAmount2 << " HP.\n";
+            os << "0: [A Pick Me Up?] Get a Potion. Lose " << gc->info.hpAmount0 << " HP.\n";
+            os << "1: [Riches?] Gain 90 Gold. Lose " << gc->info.hpAmount1 << " HP.\n";
+            os << "2: [Success?] Get a Colorless Card. Lose " << gc->info.hpAmount2 << " HP.\n";
             os << "3: [How do I leave?] Lose 6 HP.\n";
             break;
         }
@@ -1066,10 +1066,10 @@ void ConsoleSimulator::printEventActions(std::ostream &os) const {
             break;
 
         case Event::VAMPIRES: {
+            os << "0: [Accept] Remove all Strikes. Receive 5 Bites. Lose " << gc->info.hpAmount0 << " Max Hp.\n";
             if (gc->relics.has(RelicId::BLOOD_VIAL)) {
-                os << "0: [Offer] Lose Blood Vial. Remove all Strikes. Receive 5 Bites" << ".\n";
+                os << "1: [Offer] Lose Blood Vial. Remove all Strikes. Receive 5 Bites" << ".\n";
             }
-            os << "1: [Accept] Remove all Strikes. Receive 5 Bites. Lose " << gc->info.hpAmount0 << " Max Hp.\n";
             os << "2: [Refuse] Nothing happens.\n";
             break;
         }

@@ -15,7 +15,7 @@ void Shop::setup(GameContext &gc) {
     setupPotions(gc);
 
     if (gc.ascension >= 16) {
-        applyDiscount(0.80f);
+        applyDiscount(1.1f);
     }
     if (gc.hasRelic(RelicId::THE_COURIER)) {
         applyDiscount(0.80f);
@@ -59,13 +59,13 @@ void Shop::setupCards(GameContext &gc) {
 
 void Shop::setupRelics(GameContext &gc) {
     relics[0] = gc.returnRandomRelic(rollRelicTier(gc.merchantRng), true, false);
-    relicPrice(0) = std::round(getRelicBasePrice(relics[0]) * gc.merchantRng.random(0.95f, 1.05f));
+    relicPrice(0) = gdxRound(getRelicBasePrice(relics[0]) * gc.merchantRng.random(0.95f, 1.05f));
 
     relics[1] = gc.returnRandomRelic(rollRelicTier(gc.merchantRng), true, false);
-    relicPrice(1) = std::round(getRelicBasePrice(relics[1]) * gc.merchantRng.random(0.95f, 1.05f));
+    relicPrice(1) = gdxRound(getRelicBasePrice(relics[1]) * gc.merchantRng.random(0.95f, 1.05f));
 
     relics[2] = gc.returnRandomRelic(RelicTier::SHOP, true, false);
-    relicPrice(2) = std::round(relicTierPrices[(int)RelicTier::SHOP] * gc.merchantRng.random(0.95f, 1.05f));
+    relicPrice(2) = gdxRound(relicTierPrices[(int)RelicTier::SHOP] * gc.merchantRng.random(0.95f, 1.05f));
 }
 
 void Shop::setupPotions(GameContext &gc) {
@@ -73,14 +73,32 @@ void Shop::setupPotions(GameContext &gc) {
         potions[i] = returnRandomPotion(gc.potionRng, gc.cc);
         const auto rarity = potionRarities[(int)potions[i]];
         const int basePrice = potionRarityPrices[(int)rarity];
-        potionPrice(i) = std::round(basePrice * gc.merchantRng.random(0.95f, 1.05f));
+        potionPrice(i) = gdxRound(basePrice * gc.merchantRng.random(0.95f, 1.05f));
     }
 }
 
 void Shop::applyDiscount(float factor) {
     for (int & price : prices) {
-        price = static_cast<int>(std::round(factor* static_cast<float>(price)));
+        if (price == -1) continue;
+        price = gdxRound(factor * static_cast<float>(price));
     }
+}
+
+static CardId courierClassCard(GameContext &gc, CardType type, CardRarity rarity) {
+    for (int guard = 0; guard < 4; ++guard) {
+        const int size = TypeRarityCardPool::getPoolSize(gc.cc, type, rarity);
+        if (size > 0) {
+            return TypeRarityCardPool::getCardFromPool(static_cast<CardColor>(gc.cc), type, rarity, gc.mathUtilRng.random(size-1));
+        }
+        if (rarity == CardRarity::RARE) {
+            rarity = CardRarity::UNCOMMON;
+        } else if (rarity == CardRarity::UNCOMMON) {
+            rarity = type == CardType::POWER ? CardRarity::RARE : CardRarity::COMMON;
+        } else {
+            rarity = CardRarity::UNCOMMON;
+        }
+    }
+    return CardId::INVALID;
 }
 
 void Shop::buyCard(GameContext &gc, int idx) {
@@ -95,9 +113,10 @@ void Shop::buyCard(GameContext &gc, int idx) {
             cards[idx] = gc.previewObtainCard(getColorlessCardFromPool(gc.cardRng, rarity));
             cardPrice(idx) = getNewCardPrice(gc, rarity, true);
         } else {
-            CardRarity rarity = gc.rollCardRarity(Room::SHOP);
-            cards[idx] = gc.previewObtainCard(getRandomClassCardOfRarity(gc.mathUtilRng, gc.cc, rarity));
-            cardPrice(idx) = getNewCardPrice(gc, rarity, false);
+            const CardType type = cards[idx].getType();
+            const CardId id = courierClassCard(gc, type, rollCardRarityShop(gc.cardRng, gc.cardRarityFactor));
+            cards[idx] = gc.previewObtainCard(id);
+            cardPrice(idx) = getNewCardPrice(gc, getCardRarity(id), false);
         }
 
     } else {
@@ -109,7 +128,11 @@ void Shop::buyRelic(GameContext &gc, int idx) {
     const RelicId r = relics[idx];
 
     bool openedScreen = gc.obtainRelic(r);
-    if (openedScreen) {
+    if (openedScreen && gc.screenState == ScreenState::REWARDS) {
+        gc.regainControlAction = [](GameContext &gc) {
+            gc.screenState = ScreenState::MAP_SCREEN;
+        };
+    } else if (openedScreen) {
         gc.regainControlAction = [](GameContext &gc) {
             gc.screenState = ScreenState::SHOP_ROOM;
             gc.regainControlAction = [] (auto &gc) {
@@ -122,12 +145,18 @@ void Shop::buyRelic(GameContext &gc, int idx) {
 
     if (r == RelicId::MEMBERSHIP_CARD) {
         applyDiscount(MEMBERSHIP_CARD_FACTOR);
-        removeCost = static_cast<int>(std::round(static_cast<float>(removeCost) * MEMBERSHIP_CARD_FACTOR));
+        if (removeCost != -1) {
+            removeCost = getRemoveCost(gc);
+        }
     }
 
     if (gc.hasRelic(RelicId::THE_COURIER)) {
-        relics[idx] = gc.returnRandomRelic(rollRelicTier(gc.merchantRng), true, false);
-        getNewPrice(gc, getRelicBasePrice(relics[idx]));
+        RelicId r2;
+        do {
+            r2 = gc.returnRandomRelic(rollRelicTier(gc.merchantRng), true, false);
+        } while (r2 == RelicId::OLD_COIN || r2 == RelicId::SMILING_MASK || r2 == RelicId::MAW_BANK || r2 == RelicId::THE_COURIER);
+        relics[idx] = r2;
+        relicPrice(idx) = getNewPrice(gc, getRelicBasePrice(relics[idx]));
     } else {
         relicPrice(idx) = -1;
     }
@@ -198,39 +227,33 @@ int Shop::getNewCardPrice(GameContext &gc, CardRarity rarity, bool colorless) {
     if (gc.hasRelic(RelicId::THE_COURIER)) {
         price *= 0.8f;
     }
-    if (gc.hasRelic(RelicId::THE_COURIER)) {
+    if (gc.hasRelic(RelicId::MEMBERSHIP_CARD)) {
         price *= 0.5f;
     }
     return static_cast<int>(price);
 }
 
 int Shop::getNewPrice(GameContext &gc, int basePrice) {
-    basePrice = static_cast<int>(std::round(gc.merchantRng.random(0.95f, 1.05f)));
+    int price = gdxRound(static_cast<float>(basePrice) * gc.merchantRng.random(0.95f, 1.05f));
     if (gc.hasRelic(RelicId::THE_COURIER)) {
-        std::round(basePrice * COURIER_FACTOR);
+        price = gdxRound(static_cast<float>(price) * COURIER_FACTOR);
     }
     if (gc.hasRelic(RelicId::MEMBERSHIP_CARD)) {
-        std::round(basePrice * MEMBERSHIP_CARD_FACTOR);
+        price = gdxRound(static_cast<float>(price) * MEMBERSHIP_CARD_FACTOR);
     }
-    return basePrice;
+    return price;
 }
 
 int Shop::getRemoveCost(const GameContext &gc) {
-    int cost;
     if (gc.hasRelic(RelicId::SMILING_MASK)) {
-        cost = SMILING_MASK_PRICE;
-    } else {
-        cost = BASE_REMOVE_PRICE+(REMOVE_PRICE_INCREASE*gc.shopRemoveCount);
+        return SMILING_MASK_PRICE;
     }
-
-    if (gc.hasRelic(RelicId::THE_COURIER) && gc.hasRelic(RelicId::MEMBERSHIP_CARD)) {
-        cost = std::round(static_cast<float>(cost) * COURIER_FACTOR * MEMBERSHIP_CARD_FACTOR);
-
-    } else if (gc.hasRelic(RelicId::THE_COURIER)) {
-        cost = std::round(static_cast<float>(cost) * COURIER_FACTOR);
-
-    } else if (gc.hasRelic(RelicId::MEMBERSHIP_CARD)) {
-        cost = std::round(static_cast<float>(cost) * MEMBERSHIP_CARD_FACTOR);
+    const int cost = BASE_REMOVE_PRICE+(REMOVE_PRICE_INCREASE*gc.shopRemoveCount);
+    if (gc.hasRelic(RelicId::MEMBERSHIP_CARD)) {
+        return static_cast<int>(std::round(static_cast<float>(cost) * MEMBERSHIP_CARD_FACTOR));
+    }
+    if (gc.hasRelic(RelicId::THE_COURIER)) {
+        return static_cast<int>(std::round(static_cast<float>(cost) * COURIER_FACTOR));
     }
     return cost;
 }

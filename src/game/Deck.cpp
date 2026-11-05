@@ -127,7 +127,7 @@ void Deck::obtain(GameContext &gc, Card card, int count) {
             transformableCount += count;
             cardTypeCounts[static_cast<int>(CardType::ATTACK)] += count;
             if (gc.hasRelic(RelicId::MOLTEN_EGG)) {
-                card.upgrade();
+                if (!card.isUpgraded()) card.upgrade();
             } else if (card.canUpgrade()) {
                 upgradeableCount += count;
             }
@@ -137,7 +137,7 @@ void Deck::obtain(GameContext &gc, Card card, int count) {
             transformableCount += count;
             cardTypeCounts[static_cast<int>(CardType::SKILL)] += count;
             if (gc.hasRelic(RelicId::TOXIC_EGG)) {
-                card.upgrade();
+                if (!card.isUpgraded()) card.upgrade();
             } else if (card.canUpgrade()) {
                 upgradeableCount += count;
             }
@@ -147,7 +147,7 @@ void Deck::obtain(GameContext &gc, Card card, int count) {
             transformableCount += count;
             cardTypeCounts[static_cast<int>(CardType::POWER)] += count;
             if (gc.hasRelic(RelicId::FROZEN_EGG)) {
-                card.upgrade();
+                if (!card.isUpgraded()) card.upgrade();
             } else if (card.canUpgrade()) {
                 upgradeableCount += count;
             }
@@ -164,6 +164,11 @@ void Deck::obtain(GameContext &gc, Card card, int count) {
                     if (count == 0) {
                         return;
                     }
+                }
+            }
+            if (gc.relics.has(RelicId::DARKSTONE_PERIAPT)) {
+                for (int i = 0; i < count; ++i) {
+                    gc.playerIncreaseMaxHp(6);
                 }
             }
             if (card.canTransform()) {
@@ -191,8 +196,6 @@ void Deck::obtain(GameContext &gc, Card card, int count) {
 
 void Deck::obtainRaw(Card card) {
     cards.push_back(card);
-    ++transformableCount;
-    ++cardTypeCounts[static_cast<int>(card.getType())];
 
     switch (card.getType()) {
         case CardType::ATTACK:
@@ -294,7 +297,7 @@ void Deck::removeSelected(GameContext &gc, const fixed_list<SelectScreenCard, 3>
     std::sort(removeIdx, removeIdx+selectList.size());
 
     for (int i = selectList.size() - 1; i >= 0; --i) {
-        remove(gc, selectList[i].deckIdx);
+        remove(gc, removeIdx[i]);
     }
 }
 

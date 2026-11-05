@@ -11,6 +11,11 @@ using namespace sts;
 CardInstance::CardInstance(CardId id, bool upgraded) : id(id), upgraded(upgraded) {
     cost = getEnergyCost(id, upgraded);
     costForTurn = cost;
+    if (id != CardId::SEARING_BLOW) {
+        specialData = initialCardMisc(id);   // a temp card's misc (Genetic Algorithm, Ritual Dagger)
+    } else {
+        specialData = upgraded ? 1 : 0;      // Searing Blow's upgrade count
+    }
 }
 
 CardInstance::CardInstance(const Card &card) : CardInstance(card.getId(), card.isUpgraded()) {
@@ -92,6 +97,9 @@ bool CardInstance::usesSpecialData() const {
         case CardId::RAMPAGE:
         case CardId::GENETIC_ALGORITHM:
         case CardId::RITUAL_DAGGER:
+        case CardId::GLASS_KNIFE:
+        case CardId::CLAW:              // GashAction bonus damage
+        case CardId::STEAM_BARRIER:     // ModifyBlockAction reduction
             return true;
 
         default:
@@ -145,9 +153,14 @@ void CardInstance::upgrade() {
             ++specialData;
             break;
 
-        case CardId::BLOOD_FOR_BLOOD: // the game upgrades the cost to 3 if the cost is over 4 but would it ever be higher?
-            if (!isUpgraded() && cost < 4 && cost > 0) {
-                upgradeBaseCost(cost-1);
+        case CardId::BLOOD_FOR_BLOOD:
+            if (!isUpgraded()) {
+                if (cost < 4) {
+                    upgradeBaseCost(cost-1);
+                    if (cost < 0) cost = 0;
+                } else {
+                    upgradeBaseCost(3);
+                }
             }
             break;
 
@@ -164,10 +177,9 @@ void CardInstance::upgrade() {
     }
     if (!isUpgraded()) {
         upgraded = true;
-        // TODO(dmz) is this logic right?
         int newcost = getEnergyCost(id, true);
-        if (getEnergyCost(id, false) != newcost) {
-            cost = costForTurn = newcost;
+        if (id != CardId::BLOOD_FOR_BLOOD && getEnergyCost(id, false) != newcost) {
+            upgradeBaseCost(newcost);
         }
     }
 }
@@ -212,7 +224,7 @@ void CardInstance::triggerOnExhaust(BattleContext &bc) {
     }
 }
 
-void CardInstance::triggerOnManualDiscard(BattleContext &bc) {
+void CardInstance::triggerOnManualDiscard(BattleContext &bc) const {
     if (id == CardId::REFLEX) {
         bc.addToBot( Actions::DrawCards(upgraded ? 3 : 2) );
     } else if (id == CardId::TACTICIAN) {
@@ -224,32 +236,6 @@ void CardInstance::triggerWhenDrawn(BattleContext &bc, int myHandIdx) {
 
 }
 
-//void CardInstance::triggerWhenDrawn(BattleContext &bc, int myHandIdx) {
-//    switch (id) {
-//        case CardId::ENDLESS_AGONY:
-//            //addToTop((AbstractGameAction)new MakeTempCardInHandAction(makeStatEquivalentCopy()));
-//            bc.addToTop(Actions::MakeTempCardInHand(id, upgraded) );
-//            break;
-//        case CardId::EVISCERATE:
-//            //setCostForTurn(this.cost - GameActionManager.totalDiscardedThisTurn);
-//            costForTurn = this->cost - bc.player.cardsDiscardedThisTurn;
-//            break;
-//
-//        case CardId::DEUS_EX_MACHINA:
-//            bc.addToTop(Actions::MakeTempCardInHand(CardId::MIRACLE, upgraded ? 3 : 2));
-//            bc.addToTop(Actions::ExhaustSpecificCardInHand(myHandIdx) );
-//            break;
-//
-//        case CardId::VOID:
-//            bc.addToBot( [](BattleContext &bc){ bc.player.energy = std::max(0, bc.player.energy-1); } );
-//            break;
-//
-//            // case CardId::DOUBT:
-//            // addToBot((AbstractGameAction)new SetDontTriggerAction(this, false));
-//        default:
-//            break;
-//    }
-//}
 
 bool CardInstance::isFreeToPlay(const BattleContext &bc) const {
     return freeToPlayOnce ||
@@ -276,7 +262,7 @@ bool CardInstance::canUseOnAnyTarget(const BattleContext &bc) const {
 }
 
 bool CardInstance::canUse(const BattleContext &bc, int target, const bool inAutoplay) const {
-    if (this->requiresTarget() && (bc.monsters.areMonstersBasicallyDead() || !bc.monsters.arr[target].isTargetable())) {
+    if (this->requiresTarget() && (bc.monsters.areMonstersBasicallyDead() || (target >= 0 && !bc.monsters.arr[target].isTargetable()))) {
         return false;
     }
 
@@ -286,7 +272,13 @@ bool CardInstance::canUse(const BattleContext &bc, int target, const bool inAuto
 //    }
 
 
-    // todo grand finale, signature move, reflex, deus ex machina, tactician
+    bool watcherResult;
+    if (watcher::canUse(bc, *this, watcherResult)) {
+        if (!watcherResult) {
+            return false;
+        }
+    }
+
     switch (getType()) {
         case CardType::ATTACK:
             if (bc.player.hasStatus<PS::ENTANGLED>()) {
@@ -295,9 +287,15 @@ bool CardInstance::canUse(const BattleContext &bc, int target, const bool inAuto
             if (getId() == CardId::CLASH && !canUseClash(bc)) {
                 return false;
             }
+            if (id == CardId::GRAND_FINALE && !bc.cards.drawPile.empty()) {
+                return false;
+            }
             break;
 
         case CardType::SKILL:
+            if (id == CardId::REFLEX || id == CardId::TACTICIAN) {
+                return false;
+            }
             if (id == CardId::SECRET_TECHNIQUE) {
                 const bool haveSkill = std::find_if(
                         bc.cards.drawPile.begin(),

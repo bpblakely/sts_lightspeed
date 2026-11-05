@@ -47,13 +47,11 @@ std::ostream &search::GameAction::printDesc(std::ostream &os, const GameContext 
 }
 
 bool isValidMatchAndKeepEventAction(const GameContext &gc, const search::GameAction a) {
-//    const auto &m = matchAndKeepCardMap;
-//    const int idx1 = option / m.size();
-//    int idx2 = option % m.size();
-//    if (idx2 == idx1) {
-//        idx2 = idx1+1;
-//    }
-    return true;
+    const auto &cards = gc.info.toSelectCards;
+    const auto faceDown = [&](int p) {
+        return p < cards.size() && cards[p].card.id != CardId::INVALID && cards[p].deckIdx != 0;
+    };
+    return a.getIdx1() != a.getIdx2() && faceDown(a.getIdx1()) && faceDown(a.getIdx2());
 }
 
 bool isValidDesignerInSpireEventAction(const GameContext &gc, const search::GameAction a) {
@@ -117,7 +115,7 @@ bool isValidRestAction(const GameContext &gc, const search::GameAction a) {
         bits.set(1);
     }
 
-    if (!gc.hasKey(Key::RUBY_KEY)) {
+    if (gc.finalActAvailable && !gc.hasKey(Key::RUBY_KEY)) {
         bits.set(2);
     }
 
@@ -170,13 +168,7 @@ bool isValidMapAction(const GameContext &gc, const search::GameAction a) {
         return gc.map->getNode(select, 0).edgeCount > 0;
     }
 
-    const auto &curNode = gc.map->getNode(gc.curMapNodeX, gc.curMapNodeY);
-    for (int i = 0; i < curNode.edgeCount; ++i) {
-        if (curNode.edges[i] == select) {
-            return true;
-        }
-    }
-    return false;
+    return gc.isNormalMapEdge(select) || gc.wingBootsCanFlyTo(select);
 }
 
 bool isValidRewardsAction(const GameContext &gc, const search::GameAction a) {
@@ -198,7 +190,8 @@ bool isValidRewardsAction(const GameContext &gc, const search::GameAction a) {
             return r.sapphireKey || r.emeraldKey;
 
         case search::GameAction::RewardsActionType::POTION:
-            return a.getIdx1() < r.potionCount;
+            return a.getIdx1() < r.potionCount
+                && (gc.relics.has(RelicId::SOZU) || gc.potionCount < gc.potionCapacity);
 
         case search::GameAction::RewardsActionType::GOLD:
             return a.getIdx1() < r.goldRewardCount;
@@ -229,7 +222,8 @@ bool isValidShopAction(const GameContext &gc, const search::GameAction a) {
             if (select > 2) {
                 return false;
             }
-            return s.potionPrice(select) != -1 && gc.gold >= s.potionPrice(select);
+            return s.potionPrice(select) != -1 && gc.gold >= s.potionPrice(select) && !gc.hasRelic(RelicId::SOZU)
+                   && gc.potionCount < gc.potionCapacity;
 
 
         case search::GameAction::RewardsActionType::RELIC:
@@ -300,7 +294,7 @@ bool search::GameAction::isValidAction(const sts::GameContext &gc) const {
             return isValidRewardsAction(gc, *this);
 
         case ScreenState::BOSS_RELIC_REWARDS:
-            return getIdx1() < 4;
+            return getIdx1() == 3 || (getIdx1() < 3 && !gc.info.bossRelicTaken);
 
         case ScreenState::CARD_SELECT:
             return isValidCardSelectScreenAction(gc, *this);
@@ -364,13 +358,24 @@ void executeRewardsAction(GameContext &gc, const search::GameAction a) {
             r.removePotionReward(a.getIdx1());
             break;
 
-        case search::GameAction::RewardsActionType::RELIC:
-            gc.obtainRelic(r.relics[a.getIdx1()]);
+        case search::GameAction::RewardsActionType::RELIC: {
+            const auto relic = r.relics[a.getIdx1()];
+            const bool keyLinked = a.getIdx1() == r.relicCount-1;
             r.removeRelicReward(a.getIdx1());
-            if (a.getIdx1() == r.relicCount-1) {
+            if (keyLinked) {
                 r.sapphireKey = false;
             }
+            const Rewards remaining = r;
+            const auto prevAction = gc.regainControlAction;
+            if (gc.obtainRelic(relic)) {
+                gc.regainControlAction = [remaining, prevAction](GameContext &g) {
+                    const Rewards rewards = remaining;   // copies first: the assignment below destroys this lambda
+                    g.regainControlAction = prevAction;
+                    g.openCombatRewardScreen(rewards, false);
+                };
+            }
             break;
+        }
 
         case search::GameAction::RewardsActionType::SKIP:
             gc.regainControl();
@@ -428,11 +433,16 @@ void search::GameAction::execute(GameContext &gc) const {
         } else {
             gc.drinkPotionAtIdx(getIdx1());
         }
+        return;   // a potion is the whole action (vendor fell through into the screen's action)
     }
 
     switch (gc.screenState) {
         case ScreenState::EVENT_SCREEN:
-            gc.chooseEventOption(getIdx1());
+            if (gc.curEvent == Event::MATCH_AND_KEEP) {
+                gc.chooseMatchAndKeepCards(getIdx1(), getIdx2());   // two grid positions, in pick order
+            } else {
+                gc.chooseEventOption(getIdx1());
+            }
             break;
 
         case ScreenState::REWARDS:
@@ -515,7 +525,7 @@ std::vector<search::GameAction> getAllShopActions(const sts::GameContext &gc) {
 
     for (int i = 0; i < 3; ++i) {
         auto price = s.potionPrice(i);
-        if (price != -1 && gc.gold >= price) {
+        if (price != -1 && gc.gold >= price && !gc.hasRelic(RelicId::SOZU) && gc.potionCount < gc.potionCapacity) {
             actions.emplace_back(search::GameAction::RewardsActionType::POTION, i);
         }
     }
@@ -589,6 +599,12 @@ std::vector<search::GameAction> getAllRewardActions(const sts::GameContext &gc) 
     }
     actions.emplace_back(search::GameAction::RewardsActionType::SKIP);
 
+    if (gc.hasRelic(RelicId::SINGING_BOWL)) {
+        for (int i = 0; i < r.cardRewardCount; ++i) {
+            actions.emplace_back(search::GameAction::RewardsActionType::CARD, i, 5);
+        }
+    }
+
     return actions;
 }
 
@@ -606,9 +622,10 @@ std::vector<search::GameAction> getAllMapActions(const sts::GameContext &gc) {
         }
 
     } else {
-        auto node = gc.map->getNode(gc.curMapNodeX, gc.curMapNodeY);
-        for (int i = 0; i < node.edgeCount; ++i) {
-            actions.emplace_back(node.edges[i]);
+        for (int x = 0; x < 7; ++x) {   // normal edges, plus the Wing Boots flights (x order)
+            if (gc.isNormalMapEdge(x) || gc.wingBootsCanFlyTo(x)) {
+                actions.emplace_back(x);
+            }
         }
     }
 
@@ -624,7 +641,16 @@ std::vector<search::GameAction> search::GameAction::getAllActionsInState(const s
 
         case ScreenState::EVENT_SCREEN:
             if (gc.curEvent == Event::MATCH_AND_KEEP) {
-                return {};
+                std::vector<GameAction> actions;
+                for (int i = 0; i < gc.info.toSelectCards.size(); ++i) {
+                    for (int j = i+1; j < gc.info.toSelectCards.size(); ++j) {
+                        GameAction a(i, j);
+                        if (isValidMatchAndKeepEventAction(gc, a)) {
+                            actions.push_back(a);
+                        }
+                    }
+                }
+                return actions;
             } else {
                 return getAllActionsInEventState(gc);
             }
@@ -633,6 +659,9 @@ std::vector<search::GameAction> search::GameAction::getAllActionsInState(const s
             return getAllRewardActions(gc);
 
         case ScreenState::BOSS_RELIC_REWARDS:
+            if (gc.info.bossRelicTaken) {
+                return {3};
+            }
             return {0,1,2,3};
 
         case ScreenState::CARD_SELECT: {
@@ -673,8 +702,13 @@ int search::GameAction::getValidEventSelectBits(const GameContext &gc) {
         case Event::WHEEL_OF_CHANGE:
             return 0b1;
 
-        case Event::ANCIENT_WRITING:
         case Event::DEAD_ADVENTURER:
+            if (gc.info.phase >= 3) {
+                return 0b1;
+            }
+            return 0b11;
+
+        case Event::ANCIENT_WRITING:
         case Event::DUPLICATOR:
         case Event::OLD_BEGGAR:
         case Event::THE_DIVINE_FOUNTAIN:
@@ -687,7 +721,6 @@ int search::GameAction::getValidEventSelectBits(const GameContext &gc) {
         case Event::NOTE_FOR_YOURSELF:
         case Event::SCRAP_OOZE:
         case Event::SECRET_PORTAL:
-        case Event::SHINING_LIGHT:
         case Event::THE_JOUST:
         case Event::THE_LIBRARY:
         case Event::THE_MAUSOLEUM:
@@ -715,11 +748,7 @@ int search::GameAction::getValidEventSelectBits(const GameContext &gc) {
             }
 
         case Event::COLOSSEUM:
-            if (gc.info.eventData == 0) { // first phase
-                return 0x1;
-            } else {
-                return 0x3;
-            }
+            return gc.info.eventData < 2 ? 0x1 : 0x3;   // intro, fight page, then flee / fight the Nobs
 
         case Event::CURSED_TOME:
             switch (gc.info.eventData) { // event phase
@@ -771,8 +800,11 @@ int search::GameAction::getValidEventSelectBits(const GameContext &gc) {
             return bits;
         }
 
+        case Event::SHINING_LIGHT:
+            return gc.deck.getUpgradeableCount() > 0 ? 0x3 : 0x2;
+
         case Event::AUGMENTER:
-            if (gc.deck.getTransformableCount(2) >= 2) {
+            if (gc.deck.getTransformableCount(2, true) >= 2) {
                 return 0x7;
             } else {
                 return 0b101;
@@ -871,7 +903,7 @@ int search::GameAction::getValidEventSelectBits(const GameContext &gc) {
             if (gc.relics.has(sts::RelicId::BLOOD_VIAL)) {
                 return 0x7;
             } else {
-                return 0b110;
+                return 0b101;
             }
 
         case Event::WE_MEET_AGAIN: {

@@ -10,14 +10,19 @@
 
 namespace sts {
 
+    constexpr std::int16_t initialCardMisc(CardId id) {
+        return id == CardId::GENETIC_ALGORITHM ? 1 : id == CardId::RITUAL_DAGGER ? 15 : 0;
+    }
+
     struct Card {
         CardId id = CardId::INVALID;
         std::int16_t misc = 0;
         bool upgraded = false;
 
         Card() = default;
-        Card(CardId id) : id(id) {}
-        Card(CardId id, int upgraded) : id(id), upgraded(upgraded) {}
+        Card(CardId id) : id(id), misc(initialCardMisc(id)) {}
+        Card(CardId id, int upgraded) : id(id), misc(id == CardId::SEARING_BLOW ? (upgraded ? 1 : 0) : initialCardMisc(id)),
+                                        upgraded(upgraded) {}
 
         [[nodiscard]] CardId getId() const;
         [[nodiscard]] int getUpgraded() const;

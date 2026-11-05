@@ -45,13 +45,14 @@ GameContext::GameContext(CharacterClass cc, std::uint64_t seed, int ascension)
     monsterRng(seed),
     shuffleRng(seed),
     miscRng(seed),
-    mathUtilRng(seed-897897), // uses a time based seed -_-
+    mathUtilRng(seed ^ 0x5EED5EED5EED5EEDULL),
+    collectionsRng(seed ^ 0x0C011EC7105ULL),
     cc(cc),
     map(new Map(Map::fromSeed(seed, ascension, 1, true))),
     ascension(ascension) {
     eventList.insert(eventList.end(), EventPools::Act1::events.begin(), EventPools::Act1::events.end());
     shrineList.insert(shrineList.end(), EventPools::Act1::shrines.begin(), EventPools::Act1::shrines.end());
-    if (ascension < 15) {
+    if (ascension == 0) {
         specialOneTimeEventList.insert(specialOneTimeEventList.end(), EventPools::oneTimeEventsAsc0.begin(),
                                        EventPools::oneTimeEventsAsc0.end());
     } else {
@@ -62,6 +63,8 @@ GameContext::GameContext(CharacterClass cc, std::uint64_t seed, int ascension)
     generateMonsters();
     initRelics();
     initPlayer();
+
+    miscRng.random(1);
 
     potionCapacity = ascension < 11 ? 3 : 2;
     std::fill(potions.begin(), potions.end(), Potion::EMPTY_POTION_SLOT);
@@ -94,7 +97,7 @@ void GameContext::initFromSave(const SaveFile &s) {
     cardRng = Random(seed, s.card_seed_count);
     cardRandomRng = Random(seed, s.card_random_seed_count);
     merchantRng = Random(seed, s.merchant_seed_count);
-    mathUtilRng = Random(seed, 0);
+    mathUtilRng = Random(seed ^ 0x5EED5EED5EED5EEDULL, 0);
     merchantRng = Random(seed, s.merchant_seed_count); // arbitrary
     miscRng = Random(seed+floorNum);
     monsterRng = Random(seed, s.monster_seed_count);
@@ -337,7 +340,11 @@ bool GameContext::relicCanSpawn(RelicId relic, bool shopRoom) const {
         case RelicId::MAW_BANK:
         case RelicId::OLD_COIN:
         case RelicId::SMILING_MASK:
+        case RelicId::THE_COURIER:
             return floorNum <= 48 && !shopRoom;
+
+        case RelicId::ECTOPLASM:
+            return act <= 1;
 
         case RelicId::ANCIENT_TEA_SET:
         case RelicId::CERAMIC_FISH:
@@ -354,7 +361,6 @@ bool GameContext::relicCanSpawn(RelicId relic, bool shopRoom) const {
         case RelicId::QUESTION_CARD:
         case RelicId::REGAL_PILLOW:
         case RelicId::SINGING_BOWL:
-        case RelicId::THE_COURIER:
         case RelicId::TOXIC_EGG:
             return floorNum <= 48;
 
@@ -369,7 +375,7 @@ bool GameContext::relicCanSpawn(RelicId relic, bool shopRoom) const {
 bool GameContext::canAddOneTimeEvent(Event shrine) const {
     switch (shrine) {
         case Event::THE_DIVINE_FOUNTAIN:
-            return deck.hasCurse();
+            return deck.getCountMatching([](const Card &c) { return c.getType() == CardType::CURSE && c.canTransform(); }, 1) > 0;
 
         case Event::DESIGNER_IN_SPIRE:
             return  (act == 2 || act == 3) && gold >= 75;
@@ -632,61 +638,29 @@ void GameContext::populateMonsterList(const MonsterEncounter monsters[], const f
 }
 
 void GameContext::populateFirstStrongEnemy(const MonsterEncounter monsters[], const float weights[], int monstersSize) {
-    auto lastMonster = monsterList.back();
-    while (true) {
-        int idx = rollWeightedIdx(monsterRng.random(), weights, monstersSize);
-        auto toAdd = monsters[idx];
-
-        switch (toAdd) {
-
-            case MonsterEncounter::LARGE_SLIME:
-            case MonsterEncounter::LOTS_OF_SLIMES:
-                if (lastMonster == MonsterEncounter::SMALL_SLIMES) {
-                    continue;
-                }
-                break;
-
-            case MonsterEncounter::THREE_LOUSE:
-                if (lastMonster == MonsterEncounter::TWO_LOUSE) {
-                    continue;
-                }
-                break;
-
-            case MonsterEncounter::CHOSEN_AND_BYRDS:
-                break;
-            case MonsterEncounter::SENTRY_AND_SPHERE:
-                break;
-            case MonsterEncounter::SNAKE_PLANT:
-                break;
-            case MonsterEncounter::SNECKO:
-                break;
-            case MonsterEncounter::CENTURION_AND_HEALER:
-                break;
-            case MonsterEncounter::CULTIST_AND_CHOSEN:
-                break;
-            case MonsterEncounter::THREE_CULTIST:
-                break;
-            case MonsterEncounter::SHELLED_PARASITE_AND_FUNGI:
-                break;
-            case MonsterEncounter::SPIRE_GROWTH:
-                break;
-            case MonsterEncounter::TRANSIENT:
-                break;
-            case MonsterEncounter::FOUR_SHAPES:
-                break;
-            case MonsterEncounter::MAW:
-                break;
-            case MonsterEncounter::SPHERE_AND_TWO_SHAPES:
-                break;
-            case MonsterEncounter::JAW_WORM_HORDE:
-                break;
-            case MonsterEncounter::WRITHING_MASS:
-                break;
-
-            default: // should not happen
-                break;
+    using ME = MonsterEncounter;
+    const auto lastMonster = monsterList.back();
+    auto excluded = [lastMonster](ME m) {
+        switch (lastMonster) {
+            case ME::LOOTER:            return m == ME::EXORDIUM_THUGS;
+            case ME::BLUE_SLAVER:       return m == ME::RED_SLAVER || m == ME::EXORDIUM_THUGS;
+            case ME::TWO_LOUSE:         return m == ME::THREE_LOUSE;
+            case ME::SMALL_SLIMES:      return m == ME::LARGE_SLIME || m == ME::LOTS_OF_SLIMES;
+            case ME::SPHERIC_GUARDIAN:  return m == ME::SENTRY_AND_SPHERE;
+            case ME::THREE_BYRDS:       return m == ME::CHOSEN_AND_BYRDS;
+            case ME::CHOSEN:            return m == ME::CHOSEN_AND_BYRDS || m == ME::CULTIST_AND_CHOSEN;
+            case ME::THREE_DARKLINGS:   return m == ME::THREE_DARKLINGS;
+            case ME::ORB_WALKER:        return m == ME::ORB_WALKER;
+            case ME::THREE_SHAPES:      return m == ME::FOUR_SHAPES;
+            default:                    return false;
         }
-
+    };
+    while (true) {
+        const int idx = rollWeightedIdx(monsterRng.random(), weights, monstersSize);
+        const auto toAdd = monsters[idx];
+        if (excluded(toAdd)) {
+            continue;
+        }
         monsterList.push_back(toAdd);
         return;
     }
@@ -706,12 +680,14 @@ void GameContext::transitionToAct(int targetAct) {
     curMapNodeX = -1;
     curMapNodeY = -1;
     if (targetAct == 2 || targetAct == 3) {
-        *map = Map::fromSeed(seed, ascension, targetAct, !hasKey(Key::EMERALD_KEY));
+        // a new map object, never written in place: copies of this context share it (copy-on-write)
+        map = std::make_shared<Map>(Map::fromSeed(seed, ascension, targetAct, finalActAvailable && !hasKey(Key::EMERALD_KEY)));
     } else if (targetAct == 4) {
-        *map = Map::act4Map();
+        map = std::make_shared<Map>(Map::act4Map());
     }
 
     colorlessCardPool = baseColorlessPool;
+    hpBeforeActHeal = curHp;
     if (ascension >= 5) {
         playerHeal(static_cast<int>(std::round(static_cast<float>(maxHp-curHp)*0.75f)));
     } else {
@@ -750,7 +726,37 @@ void GameContext::transitionToAct(int targetAct) {
     screenState = ScreenState::MAP_SCREEN;
 }
 
+bool GameContext::wingBootsCanFlyTo(int x) const {
+    if (curMapNodeY < 0 || curMapNodeY >= 14 || x < 0 || x > 6) {
+        return false;
+    }
+    if (!hasRelic(RelicId::WING_BOOTS) || relics.getRelicValue(RelicId::WING_BOOTS) <= 0) {
+        return false;
+    }
+    return map->getNode(x, curMapNodeY + 1).room != Room::NONE;
+}
+
+bool GameContext::isNormalMapEdge(int x) const {
+    if (curMapNodeY < 0 || curMapNodeY >= 14) {
+        return false;
+    }
+    const auto &n = map->getNode(curMapNodeX, curMapNodeY);
+    for (int i = 0; i < n.edgeCount; ++i) {
+        if (n.edges[i] == x) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void GameContext::transitionToMapNode(int mapNodeX) {
+    if (curMapNodeY >= 0 && curMapNodeY < 14 && !isNormalMapEdge(mapNodeX) && wingBootsCanFlyTo(mapNodeX)) {
+        auto &charges = relics.getRelicValueRef(RelicId::WING_BOOTS);
+        --charges;
+        if (charges <= 0) {
+            charges = -2;
+        }
+    }
     lastRoom = curRoom;
     curMapNodeX = mapNodeX;
     ++floorNum;
@@ -824,6 +830,9 @@ void GameContext::transitionToMapNode(int mapNodeX) {
 
         case Room::REST: {
             screenState = ScreenState::REST_ROOM;
+            if (hasRelic(RelicId::ANCIENT_TEA_SET)) {
+                teaSetCharged = true;
+            }
             break;
         }
 
@@ -864,6 +873,18 @@ void GameContext::setupEvent() { // todo necronomicon event
             info.eventData = 0;
             break;
 
+        case Event::WHEEL_OF_CHANGE:
+            info.phase = 0;
+            break;
+
+        case Event::COLOSSEUM:
+            info.eventData = 0;
+            break;
+
+        case Event::SCRAP_OOZE:
+            info.eventData = 0;
+            break;
+
         case Event::DEAD_ADVENTURER: {
             info.phase = 0;
             info.rewards = {0,1,2};
@@ -883,10 +904,12 @@ void GameContext::setupEvent() { // todo necronomicon event
             info.hpAmount0 = std::max(1, fractionMaxHp(.10f, FLOOR));
             break;
 
-        case Event::FALLING: { // todo test and CANNOT BE BOTTLED
+        case Event::FALLING: {
             int counts[3] {0,0,0};
-            for (const auto &c : deck.cards) {
-                ++counts[static_cast<int>(c.getType())];
+            for (int i = 0; i < deck.size(); ++i) {
+                const int t = static_cast<int>(deck.cards[i].getType());
+                if (t > 2 || deck.isCardBottled(i)) continue;   // attack / skill / power only (was out of bounds on curses)
+                ++counts[t];
             }
 
             int attacksIdx = counts[0] > 0 ? miscRng.random(counts[0] - 1) : -1;
@@ -902,6 +925,7 @@ void GameContext::setupEvent() { // todo necronomicon event
             info.powerCardDeckIdx = -1;
 
             for (int i = 0; i < deck.cards.size(); ++i) {
+                if (deck.isCardBottled(i)) continue;
                 switch (deck.cards[i].getType()) {
                     case CardType::ATTACK:
                         if (attackCount++ == attacksIdx) {
@@ -938,7 +962,7 @@ void GameContext::setupEvent() { // todo necronomicon event
 
         case Event::GOLDEN_IDOL:
             info.hpAmount0 = fractionMaxHp(unfavorable ? 0.35f : 0.25f);
-            info.hpAmount1 = fractionMaxHp(unfavorable ? 0.10f : 0.08f);
+            info.hpAmount1 = std::max(1, fractionMaxHp(unfavorable ? 0.10f : 0.08f));
             break;
 
         case Event::KNOWING_SKULL:
@@ -946,19 +970,6 @@ void GameContext::setupEvent() { // todo necronomicon event
             info.hpAmount1 = 6;
             info.hpAmount2 = 6;
             break;
-
-        case Event::LAB: {
-            Potion pReward[3];
-            int pCount = 2;
-            pReward[0] = getRandomPotion(potionRng, cc);
-            pReward[1] = getRandomPotion(potionRng, cc);
-            if (!unfavorable) {
-                pReward[2] = getRandomPotion(potionRng, cc);
-                ++pCount;
-            }
-            openCombatRewardScreen(Rewards(pReward, pCount));
-            break;
-        }
 
         case Event::MATCH_AND_KEEP: {
             if (disableMatchAndKeep) { // additional safeguard as it should also be prevented from spawning
@@ -1091,14 +1102,25 @@ void GameContext::enterBossTreasureRoom() {
 
     curRoom = Room::BOSS_TREASURE;
     screenState = ScreenState::BOSS_RELIC_REWARDS;
+    info.bossRelicTaken = false;
 
     for (int i = 0; i < 3; ++i) {
         info.bossRelics[i] = returnRandomRelic(RelicTier::BOSS);
     }
 
-    regainControlAction = [=](GameContext &gc) {
-        gc.transitionToAct(act+1);
+    regainControlAction = [](GameContext &gc) {   // gc, not the captured this: a cloned context runs it
+        gc.transitionToAct(gc.act + 1);
     };
+}
+
+void GameContext::setFinalActAvailable(bool available) {
+    finalActAvailable = available;
+    if (!available) {
+        auto m = std::make_shared<Map>(*map);   // copy-on-write, see transitionToAct
+        m->burningEliteX = -1;
+        m->burningEliteY = -1;
+        map = m;
+    }
 }
 
 void GameContext::enterAct3VictoryRoom() {
@@ -1121,24 +1143,26 @@ void GameContext::enterBattle(MonsterEncounter encounter) {
 }
 
 void GameContext::afterBattle() {
-    if (hasRelic(RelicId::FACE_OF_CLERIC)) {
-        playerIncreaseMaxHp(1);
-    }
-
     switch (curRoom) {
         case Room::MONSTER: {
             regainControlAction = returnToMapAction;
-            auto reward = createCombatReward();
-            if (info.stolenGold != 0) { // todo stolen gold actually comes first in the list
-                reward.addGold(info.stolenGold);
+            if (info.smoked) {
+                createCombatReward(false);
+                openCombatRewardScreen(Rewards());
+            } else {
+                openCombatRewardScreen(createCombatReward());
             }
-            openCombatRewardScreen(reward);
             break;
         }
 
         case Room::ELITE:
             regainControlAction = returnToMapAction;
-            openCombatRewardScreen(createEliteCombatReward());
+            if (info.smoked) {
+                createEliteCombatReward(false);   // see MONSTER
+                openCombatRewardScreen(Rewards());
+            } else {
+                openCombatRewardScreen(createEliteCombatReward());
+            }
             break;
 
         case Room::BOSS:
@@ -1177,13 +1201,15 @@ void GameContext::afterBattle() {
             break;
 
         case Room::EVENT:
-            if (curEvent == Event::MYSTERIOUS_SPHERE) { // todo gold from golden idol?
+            if (curEvent == Event::MYSTERIOUS_SPHERE) {
                 Rewards reward;
-                reward.addGold(info.gold);
+                reward.addGold(goldRewardWithBonus(info.gold));
                 reward.addRelic(info.bossRelics[0]);
                 addPotionRewards(reward);
-                reward.addCardReward(createCardReward(Room::EVENT));
-                openCombatRewardScreen(reward);
+                if (!info.smoked) {
+                    reward.addCardReward(createCardReward(Room::EVENT));
+                }
+                openCombatRewardScreen(info.smoked ? Rewards() : reward);
                 regainControlAction = returnToMapAction;
             } else {
                 regainControl();
@@ -1261,6 +1287,7 @@ bool obtainBottleHelper(GameContext &gc, CardType bottleType) {
             gc.info.toSelectCards,
             [=](auto c) {return c.getType() == bottleType;}
     );
+    std::reverse(gc.info.toSelectCards.begin(), gc.info.toSelectCards.end());
     if (gc.info.toSelectCards.empty()) {
         return false;
     } else {
@@ -1315,9 +1342,20 @@ bool GameContext::obtainRelic(RelicId r) {
             break;
         }
 
-        case RelicId::BLACK_BLOOD: {
-            if (hasRelic(RelicId::BURNING_BLOOD)) {
-                relics.remove(RelicId::BURNING_BLOOD);
+        case RelicId::BLACK_BLOOD:
+        case RelicId::RING_OF_THE_SERPENT:
+        case RelicId::FROZEN_CORE:
+        case RelicId::HOLY_WATER: {
+            const RelicId starter = r == RelicId::BLACK_BLOOD ? RelicId::BURNING_BLOOD
+                                  : r == RelicId::RING_OF_THE_SERPENT ? RelicId::RING_OF_THE_SNAKE
+                                  : r == RelicId::FROZEN_CORE ? RelicId::CRACKED_CORE : RelicId::PURE_WATER;
+            if (hasRelic(starter) && !relics.relics.empty() && relics.relics[0].id == starter) {
+                relics.setHasRelic(starter, false);
+                relics.relics[0] = {r, relicData};
+                return opensScreen;
+            }
+            if (hasRelic(starter)) {
+                relics.remove(starter);
             }
             break;
         }
@@ -1342,13 +1380,40 @@ bool GameContext::obtainRelic(RelicId r) {
             for (int i = 0; i < 5; ++i) {
                 pReward[i] = getRandomPotion(potionRng, cc);
             }
+            if (curRoom != Room::TREASURE && curRoom != Room::REST) {
+                createCardReward(curRoom);
+            }
             openCombatRewardScreen({pReward, 5});
             opensScreen = true;
             break;
         }
 
+        case RelicId::OLD_COIN:
+            obtainGold(300);
+            break;
+
+        case RelicId::ORRERY: {
+            Rewards reward;
+            for (int i = 0; i < 5; ++i) {
+                reward.addCardReward(createCardReward(curRoom));
+            }
+            openCombatRewardScreen(reward);
+            opensScreen = true;
+            break;
+        }
+
+        case RelicId::DOLLYS_MIRROR:
+            openCardSelectScreen(CardSelectScreenType::DUPLICATE, 1);
+            opensScreen = true;
+            break;
+
+        case RelicId::NECRONOMICON:
+            obtainCard(Card(CardId::NECRONOMICURSE));
+            break;
+
         case RelicId::CALLING_BELL: {
             deck.obtain(*this, CardId::CURSE_OF_THE_BELL);
+            createCardReward(Room::EVENT);
             Rewards reward;
             reward.addRelic(returnRandomScreenlessRelic(RelicTier::COMMON));
             reward.addRelic(returnRandomScreenlessRelic(RelicTier::UNCOMMON));
@@ -1385,8 +1450,19 @@ bool GameContext::obtainRelic(RelicId r) {
             break;
         }
 
-        case RelicId::OMAMORI: {
+        case RelicId::OMAMORI:
+        case RelicId::MATRYOSHKA: {
             relicData = 2;
+            break;
+        }
+
+        case RelicId::LIZARD_TAIL: {
+            relicData = 1;
+            break;
+        }
+
+        case RelicId::WING_BOOTS: {
+            relicData = 3;
             break;
         }
 
@@ -1416,7 +1492,7 @@ bool GameContext::obtainRelic(RelicId r) {
             break;
 
         case RelicId::PRISMATIC_SHARD: {
-            // todo if not defect: masterMaxOrbs = 1
+            // the orb slot of a non-Defect is set up in BattleContext::init
             break;
         }
 
@@ -1434,7 +1510,7 @@ bool GameContext::obtainRelic(RelicId r) {
 
         case RelicId::TINY_HOUSE: {
             auto upgradeCards = deck.getUpgradeableCardIdxs();
-            java::Collections::shuffle(upgradeCards.begin(), upgradeCards.end(), java::Random(miscRng.nextLong()));
+            java::Collections::shuffle(upgradeCards.begin(), upgradeCards.end(), java::Random(miscRng.randomLong()));
 
             if (!upgradeCards.empty()) {
                 deck.upgrade(upgradeCards[0]);
@@ -1442,7 +1518,7 @@ bool GameContext::obtainRelic(RelicId r) {
 
             playerIncreaseMaxHp(5);
             Rewards reward;
-            reward.addGold(50);
+            reward.addGold(goldRewardWithBonus(50));
             reward.addPotion(getRandomPotion(miscRng, cc));
             reward.addCardReward(createCardReward(curRoom));
             openCombatRewardScreen(reward);
@@ -1517,6 +1593,9 @@ RelicId GameContext::returnRandomRelic(RelicTier tier, bool shopRoom, bool fromF
         default:
             break;
     };
+    if (retVal != RelicId::INVALID) {
+        return retVal;   // empty pool: the fallback tier's relic (or Circlet / Red Circlet)
+    }
 
     if (fromFront) {
         retVal = vec->front();
@@ -1530,7 +1609,7 @@ RelicId GameContext::returnRandomRelic(RelicTier tier, bool shopRoom, bool fromF
     if (canSpawn) {
         return retVal;
     } else {
-        return returnRandomRelic(tier, shopRoom, false);
+        return returnRandomRelic(tier, shopRoom, tier == RelicTier::BOSS);
     }
 }
 
@@ -1611,10 +1690,10 @@ CardRarity GameContext::rollCardRarity(Room room) {
         return CardRarity::RARE;
     }
 
-    int rareChance = (room == Room::ELITE ? 10 : 3);
+    int rareChance = (room == Room::ELITE ? 10 : room == Room::SHOP ? 9 : 3);
     const int uncommonChance = (room == Room::ELITE ? 40 : 37);
 
-    if (room != Room::REST && hasRelic(RelicId::NLOTHS_GIFT)) {
+    if (room != Room::REST && room != Room::SHOP && hasRelic(RelicId::NLOTHS_GIFT)) {
         rareChance = rareChance * 3;
     }
 
@@ -1633,12 +1712,11 @@ CardId GameContext::returnTrulyRandomCardFromAvailable(Random &rng, CardId exclu
     auto color = getCardColor(exclude);
     switch (color) {
         case CardColor::COLORLESS: {
-            int idx = rng.random(static_cast<int>(colorlessCardPool.size()-2));
-            if (colorlessCardPool[idx] == exclude) {
-                return colorlessCardPool[idx + 1];
-            } else {
-                return colorlessCardPool[idx];
-            }
+            const int n = static_cast<int>(colorlessCardPool.size());
+            int pos = n;
+            for (int i = 0; i < n; ++i) { if (colorlessCardPool[i] == exclude) { pos = i; break; } }
+            int idx = rng.random(pos < n ? n - 2 : n - 1);
+            return colorlessCardPool[idx >= pos ? idx + 1 : idx];
         }
 
         case CardColor::CURSE: {
@@ -1652,13 +1730,13 @@ CardId GameContext::returnTrulyRandomCardFromAvailable(Random &rng, CardId exclu
             bool excludeInPool = cardRarities[static_cast<int>(exclude)] != CardRarity::BASIC &&
                                  static_cast<CardColor>(cc) == color;
 
+            int pos = poolSize;
             if (excludeInPool) {
+                for (int i = 0; i < poolSize; ++i) { if (pool[i] == exclude) { pos = i; break; } }
+            }
+            if (pos < poolSize) {
                 int idx = rng.random(poolSize-2);
-                if (pool[idx] == exclude) {
-                    return pool[idx+1];
-                } else {
-                    return pool[idx];
-                }
+                return pool[idx >= pos ? idx + 1 : idx];
             } else {
                 return pool[rng.random(poolSize-1)];
             }
@@ -1672,7 +1750,7 @@ Card GameContext::getTransformedCard(Random &rng, CardId exclude, bool autoUpgra
     if (color == CardColor::CURSE) {
         return getRandomCurse(rng, exclude);
     } else  if (color == CardColor::COLORLESS) {
-        return returnTrulyRandomColorlessCardFromAvailable(rng, exclude);
+        return Card(returnTrulyRandomColorlessCardFromAvailable(rng, exclude), autoUpgrade ? 1 : 0);
     }
 
     CardId transformCard = returnTrulyRandomCardFromAvailable(rng, exclude);
@@ -1701,7 +1779,7 @@ int GameContext::getRandomPlayerPotionIdx() {
             potionIdxs.push_back(i);
         }
     }
-    java::Collections::shuffle(potionIdxs.begin(), potionIdxs.end(), java::Random(miscRng.nextLong()));
+    java::Collections::shuffle(potionIdxs.begin(), potionIdxs.end(), java::Random(miscRng.randomLong()));   // counter +1
     return potionIdxs[0];
 }
 
@@ -1721,13 +1799,7 @@ int GameContext::getRandomPlayerNonBasicCardIdx() {
 
     java::Collections::shuffle(cardIdxs.begin(), cardIdxs.end(), java::Random(miscRng.randomLong()));
 
-    int retIdx = cardIdxs[0];
-    for (int i = 0; i < retIdx; ++i) {
-        if (deck.cards[i] == deck.cards[retIdx]) {
-            return i;
-        }
-    }
-    return retIdx;
+    return cardIdxs[0];
 }
 
 MonsterEncounter GameContext::getMonsterForRoomCreation() {
@@ -1753,8 +1825,10 @@ MonsterEncounter GameContext::getEliteForRoomCreation() {
 }
 
 void GameContext::addPotionRewards(Rewards &r) {
-    // assume if in a monsters room, they didnt escape
     int chance = 40 + potionChance;
+    if (curRoom == Room::MONSTER && info.allMonstersEscaped) {
+        chance = 0;
+    }
 
     if (hasRelic(RelicId::WHITE_BEAST_STATUE)) {
         chance = 100;
@@ -1807,7 +1881,7 @@ CardReward GameContext::createCardReward(Room room) {
         bool hasDuplicate = true;
         while (hasDuplicate) {
 
-            if (hasRelic(RelicId::PRISMATIC_SHARD) && !disablePrismaticShard) {
+            if (hasRelic(RelicId::PRISMATIC_SHARD)) {
                 id = getAnyColorCard(cardRng, rarity);
             } else {
                 id = getRandomClassCardOfRarity(cardRng, cc, rarity);
@@ -1909,29 +1983,44 @@ void GameContext::openTreasureRoomChest() {
         reward.addRelic(relic);
     }
 
-    if (!hasKey(Key::SAPPHIRE_KEY)) {
+    if (finalActAvailable && !hasKey(Key::SAPPHIRE_KEY)) {
         reward.sapphireKey = true;
     }
 
     openCombatRewardScreen(reward);
 }
 
-Rewards GameContext::createCombatReward() {
-    Rewards reward;
-    int goldAmt = treasureRng.random(10, 20);
+int GameContext::goldRewardWithBonus(int gold) const {
     if (hasRelic(RelicId::GOLDEN_IDOL)) {
-        goldAmt += std::round(static_cast<float>(goldAmt) * 0.25f);
+        gold += static_cast<int>(std::round(static_cast<float>(gold) * 0.25f));
     }
-    reward.addGold(goldAmt);
+    return gold;
+}
+
+Rewards GameContext::createCombatReward(bool cardReward) {
+    Rewards reward;
+    if (info.stolenGold != 0) {
+        reward.addGold(info.stolenGold);
+    }
+    if (!info.allMonstersEscaped) {
+        int goldAmt = treasureRng.random(10, 20);
+        if (hasRelic(RelicId::GOLDEN_IDOL)) {
+            goldAmt += std::round(static_cast<float>(goldAmt) * 0.25f);
+        }
+        reward.addGold(goldAmt);
+    }
     addPotionRewards(reward);
-    reward.addCardReward(createCardReward(Room::MONSTER)); // TODO Prayer wheel
+    if (!cardReward) {
+        return reward;
+    }
+    reward.addCardReward(createCardReward(Room::MONSTER));
     if (hasRelic(RelicId::PRAYER_WHEEL)) {
         reward.addCardReward(createCardReward(Room::MONSTER));
     }
     return reward;
 }
 
-Rewards GameContext::createEliteCombatReward() {
+Rewards GameContext::createEliteCombatReward(bool cardReward) {
     Rewards reward;
 
     int goldAmt = treasureRng.random(25, 35);
@@ -1946,7 +2035,9 @@ Rewards GameContext::createEliteCombatReward() {
     }
     reward.emeraldKey = map->burningEliteX == curMapNodeX && map->burningEliteY == curMapNodeY;
     addPotionRewards(reward);
-    reward.addCardReward(createCardReward(Room::ELITE));
+    if (cardReward) {
+        reward.addCardReward(createCardReward(Room::ELITE));
+    }
     return reward;
 }
 
@@ -2018,7 +2109,7 @@ Event GameContext::getEvent(Random &eventRngCopy) {
     }
 
     if (tempLength == 0) {
-        return getShrine(eventRng);
+        return getShrine(eventRngCopy);
     }
 
     auto idx = eventRngCopy.random(tempLength-1);
@@ -2061,20 +2152,17 @@ Room GameContext::getEventRoomOutcomeHelper(bool lastRoomWasShop) {
     }
 
     if (choice != sts::Room::TREASURE) {
-        int monsterSize = (int) (monsterChance * 100);
-        int shopSize = (lastRoomWasShop ? 0 : (int) (shopChance * 100)) + monsterSize;
-        int treasureSize = (int) (treasureChance * 100) + shopSize;
-
-        int idx = (int) (roll * 100);
-
-        if (idx < monsterSize) {
-            choice = Room::MONSTER;
-        } else if (idx < shopSize) {
-            choice = Room::SHOP;
-        } else if (idx < treasureSize) {
-            choice = Room::TREASURE;
-        } else {
-            choice = Room::EVENT;
+        const int sizes[3] {(int) (monsterChance * 100), lastRoomWasShop ? 0 : (int) (shopChance * 100),
+                            (int) (treasureChance * 100)};
+        const Room kinds[3] {Room::MONSTER, Room::SHOP, Room::TREASURE};
+        const int idx = (int) (roll * 100);
+        choice = Room::EVENT;
+        int fill = 0;
+        for (int k = 0; k < 3; ++k) {
+            if (idx >= std::min(99, fill) && idx < std::min(100, fill + sizes[k])) {
+                choice = kinds[k];
+            }
+            fill += sizes[k];
         }
     }
 
@@ -2139,7 +2227,7 @@ void GameContext::playerOnDie() {
     if (it != potions.end()) {
         *it = Potion::EMPTY_POTION_SLOT;
         --potionCount;
-        curHp = std::max(1, static_cast<int>(hasBark ? 0.6f : 0.3f * static_cast<float>(maxHp)));
+        curHp = std::max(1, static_cast<int>(static_cast<float>(maxHp) * (hasBark ? 0.6f : 0.3f)));
         return;
     }
 
@@ -2187,14 +2275,19 @@ void GameContext::drinkPotion(Potion p) {
             break;
 
         case Potion::ENTROPIC_BREW: {
-            Potion randPotions[5];
+            if (hasRelic(RelicId::SOZU)) {
+                break;
+            }
             for (int i = 0 ; i < potionCapacity; ++i) {
-                randPotions[i] = returnRandomPotion(potionRng, cc);
-                if (potions[i] == Potion::EMPTY_POTION_SLOT) {
-                    potions[i] = randPotions[i];
+                const Potion rolled = returnRandomPotion(potionRng, cc);
+                for (int slot = 0; slot < potionCapacity; ++slot) {
+                    if (potions[slot] == Potion::EMPTY_POTION_SLOT) {
+                        potions[slot] = rolled;
+                        ++potionCount;
+                        break;
+                    }
                 }
             }
-            potionCount = potionCapacity;
             break;
         }
 
@@ -2221,6 +2314,9 @@ void GameContext::drinkPotionAtIdx(int idx) {
     const Potion p = potions[idx];
     discardPotionAtIdx(idx);
     drinkPotion(p);
+    if (hasRelic(RelicId::TOY_ORNITHOPTER)) {
+        playerHeal(5);
+    }
 }
 
 void GameContext::discardPotionAtIdx(int idx) {
@@ -2273,7 +2369,7 @@ void GameContext::chooseNeowOption(const Neow::Option &o) {
         case Neow::Bonus::THREE_CARDS:
             regainControlAction(*this); // hack because curse is received first
             regainControlAction = returnToMapAction;
-            openCombatRewardScreen(Neow::getCardReward(neowRng, cc, false));
+            openCombatRewardScreen(Neow::getCardReward(neowRng, cc, false), false);
             break;
 
         case Neow::Bonus::ONE_RANDOM_RARE_CARD: {
@@ -2299,7 +2395,7 @@ void GameContext::chooseNeowOption(const Neow::Option &o) {
         case Neow::Bonus::RANDOM_COLORLESS:
             regainControlAction(*this); // hack because curse is received first
             regainControlAction = returnToMapAction;
-            openCombatRewardScreen(Neow::getColorlessCardReward(neowRng, cardRng, false));
+            openCombatRewardScreen(Neow::getColorlessCardReward(neowRng, cardRng, false), false);
             break;
 
         case Neow::Bonus::THREE_SMALL_POTIONS:  {
@@ -2318,7 +2414,7 @@ void GameContext::chooseNeowOption(const Neow::Option &o) {
             break;
 
         case Neow::Bonus::TEN_PERCENT_HP_BONUS:
-            maxHp += static_cast<int>(static_cast<float>(maxHp) * 0.1f);
+            playerIncreaseMaxHp(static_cast<int>(static_cast<float>(maxHp) * 0.1f));
             regainControlAction(*this);
             break;
 
@@ -2335,7 +2431,7 @@ void GameContext::chooseNeowOption(const Neow::Option &o) {
         case Neow::Bonus::RANDOM_COLORLESS_2:
             regainControlAction(*this); // hack because curse is received first
             regainControlAction = returnToMapAction;
-            openCombatRewardScreen(Neow::getColorlessCardReward(neowRng, cardRng, true));
+            openCombatRewardScreen(Neow::getColorlessCardReward(neowRng, cardRng, true), false);
             break;
 
         case Neow::Bonus::REMOVE_TWO:
@@ -2350,7 +2446,7 @@ void GameContext::chooseNeowOption(const Neow::Option &o) {
         case Neow::Bonus::THREE_RARE_CARDS:
             regainControlAction(*this); // hack because curse is received first
             regainControlAction = returnToMapAction;
-            openCombatRewardScreen(Neow::getCardReward(neowRng, cc, true));
+            openCombatRewardScreen(Neow::getCardReward(neowRng, cc, true), false);
             break;
 
         case Neow::Bonus::TWO_FIFTY_GOLD:
@@ -2390,11 +2486,22 @@ void GameContext::chooseNeowOption(const Neow::Option &o) {
 
 void GameContext::chooseBossRelic(int idx) {
     if (idx >= 0 && idx < 3) {
-        bool screenUp = obtainRelic(info.bossRelics[idx]);
-        if (!screenUp) {
-            regainControl();
+        info.bossRelicTaken = true;
+        const auto r = info.bossRelics[idx];
+        auto leave = regainControlAction;
+        bool screenUp = obtainRelic(r);
+        if (screenUp && (r == RelicId::ASTROLABE || r == RelicId::EMPTY_CAGE)) {
+            regainControlAction = [leave](GameContext &gc) {
+                gc.screenState = ScreenState::BOSS_RELIC_REWARDS;
+                gc.info.bossRelicTaken = true;
+                auto next = leave;   // copy first: the assignment destroys this closure
+                gc.regainControlAction = std::move(next);
+            };
+        } else if (screenUp) {
+            info.bossRelicTaken = false;
         }
     } else if (idx == 3) {
+        info.bossRelicTaken = false;
         regainControl();
     }
 }
@@ -2410,7 +2517,7 @@ void GameContext::chooseMatchAndKeepCards(int idx1, int idx2) {
     auto &s2 = info.toSelectCards[idx2].card;
 
     if (s1.id == s2.id) {
-        deck.obtain(*this, s1, 1);
+        deck.obtain(*this, Card(s1.getId()), 1);
         info.toSelectCards[idx1].deckIdx = 0;
         info.toSelectCards[idx2].deckIdx = 0;
     } else {
@@ -2480,7 +2587,11 @@ void GameContext::chooseEventOption(int idx) {
                 case 1: {
                     auto r = returnRandomScreenlessRelic(returnRandomRelicTier(relicRng, act), false);
                     obtainRelic(r);
-                    deck.obtain(*this, CardId::SHAME);
+                    if (r == RelicId::OMAMORI) {
+                        deck.obtainRaw(CardId::SHAME);
+                    } else {
+                        deck.obtain(*this, CardId::SHAME);
+                    }
                     regainControl();
                     break;
                 }
@@ -2551,9 +2662,40 @@ void GameContext::chooseEventOption(int idx) {
             break;
         }
 
-        case Event::COLOSSEUM: // todo
-            regainControl();
+        case Event::COLOSSEUM: {
+            int &phase = info.eventData;
+            if (phase == 0) {
+                phase = 1;
+            } else if (phase == 1) {
+                phase = 2;
+                regainControlAction = [](GameContext &gc) {
+                    Rewards dropped;
+                    gc.addPotionRewards(dropped);   // rolled into room.rewards, cleared before any screen shows it
+                    gc.screenState = ScreenState::EVENT_SCREEN;
+                };
+                enterBattle(MonsterEncounter::COLOSSEUM_EVENT_SLAVERS);
+            } else if (idx == 0) {
+                regainControlAction = returnToMapAction;
+                regainControl();
+            } else {
+                const RelicId rare = returnRandomRelic(RelicTier::RARE);
+                const RelicId uncommon = returnRandomRelic(RelicTier::UNCOMMON);
+                regainControlAction = [=](GameContext &gc) {
+                    Rewards reward;
+                    reward.addRelic(rare);
+                    reward.addRelic(uncommon);
+                    reward.addGold(gc.goldRewardWithBonus(100));
+                    gc.addPotionRewards(reward);
+                    if (!gc.info.smoked) {
+                        reward.addCardReward(gc.createCardReward(Room::EVENT));
+                    }
+                    gc.openCombatRewardScreen(gc.info.smoked ? Rewards() : reward);
+                    gc.regainControlAction = returnToMapAction;
+                };
+                enterBattle(MonsterEncounter::COLOSSEUM_EVENT_NOBS);
+            }
             break;
+        }
 
         case Event::CURSED_TOME: {
             int &phase = info.eventData;
@@ -2598,7 +2740,9 @@ void GameContext::chooseEventOption(int idx) {
         }
 
         case Event::DEAD_ADVENTURER: { // todo map onto unique idxs
-            if (idx == 0) {
+            if (info.phase >= 3) {
+                regainControl();
+            } else if (idx == 0) {
                 int encounterChance = info.phase * 25 + (unfavorable ? 35 : 25);
                 bool didEncounter = miscRng.random(99) < encounterChance;
 
@@ -2618,13 +2762,15 @@ void GameContext::chooseEventOption(int idx) {
 
                     regainControlAction = [=](GameContext &gc) {
                         Rewards reward;
-                        reward.addGold(goldAmt);
+                        reward.addGold(gc.goldRewardWithBonus(goldAmt));
                         if (addRelic) {
                             reward.addRelic(combatRewardRelic);
                         }
-                        reward.addCardReward(createCardReward(Room::EVENT));
-                        addPotionRewards(reward);
-                        gc.openCombatRewardScreen(reward);
+                        if (!gc.info.smoked) {
+                            reward.addCardReward(gc.createCardReward(Room::EVENT));
+                        }
+                        gc.addPotionRewards(reward);   // gc, not the captured this: a cloned context runs it
+                        gc.openCombatRewardScreen(gc.info.smoked ? Rewards() : reward);
                         gc.regainControlAction = returnToMapAction;
                     };
                     enterBattle(info.encounter);
@@ -2662,6 +2808,7 @@ void GameContext::chooseEventOption(int idx) {
                     break;
 
                 case 1:
+                    loseGold(unfavorable ? 50 : 40);
                     deck.upgradeRandomCards(miscRng, 2);
                     regainControl();
                     break;
@@ -2673,16 +2820,18 @@ void GameContext::chooseEventOption(int idx) {
 
                 case 3:
                     loseGold(unfavorable ? 75 : 60);
-                    deck.transformRandomCards(miscRng, 2); // TODO
-                    regainControl();
+                    info.transformRng = MISC_RNG;
+                    openCardSelectScreen(CardSelectScreenType::TRANSFORM, 2);
+                    break;
 
                 case 4:
                     loseGold(unfavorable ? 110 : 90);
                     regainControlAction = [=](GameContext &gc) {
-                        gc.deck.upgradeRandomCards(miscRng, 1);
+                        gc.deck.upgradeRandomCards(gc.miscRng, 1);
                         returnToMapAction(gc);
                     };
                     openCardSelectScreen(CardSelectScreenType::REMOVE, 1);
+                    break;
 
                 case 5:
                     playerLoseHp(unfavorable ? 5 : 3);
@@ -2705,6 +2854,10 @@ void GameContext::chooseEventOption(int idx) {
                 case 1:
                     info.transformRng = MISC_RNG;
                     openCardSelectScreen(CardSelectScreenType::TRANSFORM, 2);
+                    info.toSelectCards.clear();
+                    for (int i = 0; i < deck.size(); ++i) {
+                        if (deck.cards[i].canTransform()) info.toSelectCards.push_back({deck.cards[i], i});
+                    }
                     break;
 
                 case 2:
@@ -2735,7 +2888,7 @@ void GameContext::chooseEventOption(int idx) {
             switch (idx) {
                 case 0:
                     obtainGold(unfavorable ? 50 : 75);
-                    damagePlayer(std::max(fractionMaxHp(.10f), 1));
+                    playerLoseHp(std::max(fractionMaxHp(.10f), 1));
                     regainControl();
                     break;
 
@@ -2857,7 +3010,7 @@ void GameContext::chooseEventOption(int idx) {
                     break;
 
                 case 3:
-                    damagePlayer(info.hpAmount0);
+                    playerLoseHp(info.hpAmount0);
                     regainControl();
                     break;
 
@@ -2921,17 +3074,19 @@ void GameContext::chooseEventOption(int idx) {
             switch (idx) {
                 case 0:
                     playerLoseHp(info.hpAmount0++);
-                    obtainGold(90);
+                    if (!hasRelic(RelicId::SOZU)) {   // with Sozu the game rolls no potion
+                        obtainPotion(getRandomPotion(potionRng, cc));
+                    }
                     break;
 
                 case 1:
                     playerLoseHp(info.hpAmount1++);
-                    deck.obtain(*this, returnColorlessCard(CardRarity::UNCOMMON));
+                    obtainGold(90);
                     break;
 
                 case 2:
                     playerLoseHp(info.hpAmount2++);
-                    obtainPotion(getRandomPotion(potionRng, cc));
+                    deck.obtain(*this, returnColorlessCard(CardRarity::UNCOMMON));
                     break;
 
                 case 3:
@@ -2945,10 +3100,19 @@ void GameContext::chooseEventOption(int idx) {
             break;
         }
 
-        case Event::LAB:
-            // no actions to take
-            assert(false);
+        case Event::LAB: {
+            const bool unfavorable = ascension >= 15;
+            Potion pReward[3];
+            int pCount = 2;
+            pReward[0] = getRandomPotion(potionRng, cc);
+            pReward[1] = getRandomPotion(potionRng, cc);
+            if (!unfavorable) {
+                pReward[2] = getRandomPotion(potionRng, cc);
+                ++pCount;
+            }
+            openCombatRewardScreen(Rewards(pReward, pCount));
             break;
+        }
 
         case Event::THE_SSSSSERPENT: { // The Ssssserpent
             if (idx == 0) {
@@ -2993,10 +3157,13 @@ void GameContext::chooseEventOption(int idx) {
                 const int goldAmt = miscRng.random(25, 35);
                 regainControlAction = [goldAmt](auto &gc) {
                     Rewards reward;
-                    reward.addGold(goldAmt);
-                    reward.addRelic(RelicId::RED_MASK);
-                    reward.addCardReward(gc.createCardReward(Room::EVENT));
-                    gc.openCombatRewardScreen(reward);
+                    reward.addGold(gc.goldRewardWithBonus(goldAmt));
+                    reward.addRelic(gc.hasRelic(RelicId::RED_MASK) ? RelicId::CIRCLET : RelicId::RED_MASK);
+                    gc.addPotionRewards(reward);
+                    if (!gc.info.smoked) {
+                        reward.addCardReward(gc.createCardReward(Room::EVENT));
+                    }
+                    gc.openCombatRewardScreen(gc.info.smoked ? Rewards() : reward);
                     gc.regainControlAction = returnToMapAction;
                 };
                 enterBattle(MonsterEncounter::MASKED_BANDITS_EVENT);
@@ -3022,15 +3189,17 @@ void GameContext::chooseEventOption(int idx) {
                     };
                     java::Collections::shuffle(bosses, bosses+3, java::Random(miscRng.randomLong()));
 
-                    const int goldAmt = unfavorable ? 25 : 50;
+                    const int goldAmt = ascension >= 13 ? 25 : 50;
                     const RelicId rareRelic = returnRandomRelic(RelicTier::RARE);
                     regainControlAction = [=](GameContext &gc) {
                         Rewards reward;
-                        reward.addGold(goldAmt);
+                        reward.addGold(gc.goldRewardWithBonus(goldAmt));
                         reward.addRelic(rareRelic);
-                        addPotionRewards(reward);
-                        reward.addCardReward(gc.createCardReward(Room::EVENT));
-                        gc.openCombatRewardScreen(reward);
+                        gc.addPotionRewards(reward);   // gc, not the captured this: a cloned context runs it
+                        if (!gc.info.smoked) {
+                            reward.addCardReward(gc.createCardReward(Room::EVENT));
+                        }
+                        gc.openCombatRewardScreen(gc.info.smoked ? Rewards() : reward);
                         gc.regainControlAction = returnToMapAction;
                     };
                     enterBattle(bosses[0]);
@@ -3071,17 +3240,20 @@ void GameContext::chooseEventOption(int idx) {
                 const int goldAmt = miscRng.random(20, 30);
                 regainControlAction = [=](GameContext &gc) {
                     Rewards reward;
-                    reward.addGold(goldAmt);
-                    reward.addRelic(RelicId::ODD_MUSHROOM);
-                    addPotionRewards(reward);
-                    reward.addCardReward(createCardReward(Room::EVENT));
-                    gc.openCombatRewardScreen(reward);
+                    reward.addGold(gc.goldRewardWithBonus(goldAmt));
+                    reward.addRelic(gc.hasRelic(RelicId::ODD_MUSHROOM) ? RelicId::CIRCLET : RelicId::ODD_MUSHROOM);
+                    gc.addPotionRewards(reward);
+                    if (!gc.info.smoked) {
+                        reward.addCardReward(gc.createCardReward(Room::EVENT));
+                    }
+                    gc.openCombatRewardScreen(gc.info.smoked ? Rewards() : reward);
                     gc.regainControlAction = returnToMapAction;
                 };
                 enterBattle(MonsterEncounter::MUSHROOMS_EVENT);
 
             } else if (idx == 1) {
-                obtainGold(unfavorable ? 50 : 99);
+                playerHeal(static_cast<int>(static_cast<float>(maxHp) * 0.25f));
+                obtainCard(Card(CardId::PARASITE));
                 regainControl();
 
             } else {
@@ -3102,7 +3274,6 @@ void GameContext::chooseEventOption(int idx) {
                 enterBattle(MonsterEncounter::MYSTERIOUS_SPHERE_EVENT);
 
             } else if (idx == 1) {
-                obtainGold(unfavorable ? 50 : 99);
                 regainControl();
 
             } else {
@@ -3118,7 +3289,7 @@ void GameContext::chooseEventOption(int idx) {
                 regainControl();
 
             } else if (idx == 1) {
-                damagePlayer(6);
+                playerLoseHp(6);
                 deck.obtain(*this, CardId::RITUAL_DAGGER);
                 regainControl();
 
@@ -3178,7 +3349,7 @@ void GameContext::chooseEventOption(int idx) {
 
         case Event::SCRAP_OOZE:
             if (idx == 0) {
-                damagePlayer(unfavorable ? 5 : 3);
+                playerLoseHp((unfavorable ? 5 : 3) + info.eventData);
                 const int roll = miscRng.random(99);
                 const int relicChance = info.eventData*10 + 25;
                 if (roll >= 99 - relicChance) {
@@ -3212,9 +3383,10 @@ void GameContext::chooseEventOption(int idx) {
         }
 
         case Event::SENSORY_STONE: {
-            if (idx < 0 || idx > 3) {
+            if (idx < 0 || idx > 2) {
                 assert(false);
             }
+            miscRng.randomLong();
 
             if (idx == 1) {
                 playerLoseHp(5);
@@ -3326,6 +3498,8 @@ void GameContext::chooseEventOption(int idx) {
         case Event::THE_MAUSOLEUM: {
             if (idx == 0) {
                 auto result = miscRng.randomBoolean();
+                const auto relic = returnRandomScreenlessRelic(returnRandomRelicTier(relicRng, act));
+                obtainRelic(relic);
                 if (result || unfavorable) {
                     deck.obtain(*this, CardId::WRITHE);
                 }
@@ -3375,17 +3549,20 @@ void GameContext::chooseEventOption(int idx) {
             Potion pArr[3];
             switch (idx) {
                 case 0: {
+                    loseGold(20);
                     pArr[0] = getRandomPotion(potionRng, cc);
                     openCombatRewardScreen(Rewards(pArr, 1));
                     break;
                 }
                 case 1: {
+                    loseGold(30);
                     pArr[0] = getRandomPotion(potionRng, cc);
                     pArr[1] = getRandomPotion(potionRng, cc);
                     openCombatRewardScreen(Rewards(pArr, 2));
                     break;
                 }
                 case 2: {
+                    loseGold(40);
                     pArr[0] = getRandomPotion(potionRng, cc);
                     pArr[1] = getRandomPotion(potionRng, cc);
                     pArr[2] = getRandomPotion(potionRng, cc);
@@ -3457,10 +3634,10 @@ void GameContext::chooseEventOption(int idx) {
             break;
         }
 
-        case Event::VAMPIRES: { // Vampires(?)
-            if (idx == 0) {
+        case Event::VAMPIRES: {
+            if (idx == 1) {
                 relics.remove(RelicId::BLOOD_VIAL);
-            } else if (idx == 1) {
+            } else if (idx == 0) {
                 int maxHpLoss = std::min(maxHp-1, fractionMaxHp(0.3f, CEIL));
                 loseMaxHp(maxHpLoss);
             }
@@ -3516,10 +3693,17 @@ void GameContext::chooseEventOption(int idx) {
             if (idx != 0) {
                 assert(false);
             }
-            int result = miscRng.random(5);
-            switch (result) {
-                case 0:
+            if (info.phase == 0) {
+                info.eventData = miscRng.random(5);
+                info.phase = 1;
+                if (info.eventData == 0) {
                     obtainGold(act * 100);
+                }
+                break;
+            }
+            info.phase = 0;
+            switch (info.eventData) {
+                case 0:
                     regainControl();
                     break;
 
@@ -3662,7 +3846,7 @@ void GameContext::chooseSelectCardScreenOption(int idx) {
             const SelectScreenCard &c = info.haveSelectedCards[0];
             switch (c.card.getRarity()) {
                 case CardRarity::CURSE:
-                    obtainRelic(RelicId::SPIRIT_POOP);
+                    obtainRelic(hasRelic(RelicId::SPIRIT_POOP) ? RelicId::CIRCLET : RelicId::SPIRIT_POOP);
                     break;
 
                 case CardRarity::BASIC:
@@ -3674,7 +3858,7 @@ void GameContext::chooseSelectCardScreenOption(int idx) {
                     break;
 
                 case CardRarity::UNCOMMON:
-                    playerHeal(10);
+                    playerHeal(maxHp);
                     break;
 
                 case CardRarity::RARE:
@@ -3706,7 +3890,7 @@ void GameContext::chooseCampfireOption(int idx) {
             int healAmt = fractionMaxHp(0.30f) + (hasRelic(RelicId::REGAL_PILLOW) ? 15 : 0);
             playerHeal(healAmt);
             if (hasRelic(RelicId::DREAM_CATCHER)) {
-                openCombatRewardScreen(createCardReward(Room::REST));
+                openCombatRewardScreen(createCardReward(Room::REST), false);
             } else {
                 regainControl();
             }
@@ -3778,7 +3962,22 @@ void GameContext::selectScreenTransform() {
     info.transformRng = CARD_RNG;
 }
 
-void GameContext::openCombatRewardScreen(Rewards reward) {
+void GameContext::drawGameTip() {
+    ++tipDraws;
+    if (--tipsLeft == 0) {
+        tipsLeft = GAME_TIPS;
+        if (modelGameTips) {
+            for (int i = GAME_TIPS; i > 1; --i) {
+                collectionsRng.nextInt(i);
+            }
+        }
+    }
+}
+
+void GameContext::openCombatRewardScreen(Rewards reward, bool drawsTip) {
+    if (drawsTip) {
+        drawGameTip();
+    }
     info.rewardsContainer = reward;
     screenState = ScreenState::REWARDS;
 }

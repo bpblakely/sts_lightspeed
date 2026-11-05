@@ -13,8 +13,8 @@ bool CardQueue::isEmpty() const {
 
 bool CardQueue::containsCardWithId(int uniqueId) const {
     int idx = frontIdx;
-    for (int i = 0; i < size; ++i) {
-        if (frontIdx >= capacity) {
+    for (int i = 0; i < size; ++i, ++idx) {
+        if (idx >= capacity) {
             idx = 0;
         }
         if (arr[idx].card.getUniqueId() == uniqueId) {

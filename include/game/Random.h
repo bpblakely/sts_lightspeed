@@ -20,6 +20,7 @@ namespace java {
         }
 
     public:
+        Random() : seed(initialScramble(0)) {}
         Random(std::uint64_t seed) : seed(initialScramble(seed)) {}
 
         std::int32_t next(std::int32_t bits) {
