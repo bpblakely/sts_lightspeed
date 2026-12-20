@@ -41,6 +41,7 @@ endif()
 # Python module sts_env (bindings/sts_env.cpp): -DSTS_PYTHON=ON -DPYTHON_EXECUTABLE=<python>
 option(STS_PYTHON "build the sts_env Python module" OFF)
 if(STS_PYTHON)
+  set_target_properties(sts_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
   set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
   add_subdirectory(pybind11)
   pybind11_add_module(sts_env bindings/sts_env.cpp)
